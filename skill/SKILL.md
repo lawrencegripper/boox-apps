@@ -14,6 +14,7 @@ CLI: `~/.claude/skills/reader/bin/reader` (built by `make hub-build` in the repo
 |---|---|
 | `reader open <doc.md>` | Push the doc and switch the tablet to it. This session becomes its owner. |
 | `reader push <doc.md> [--thread N]` | Push a new version (redlined on the tablet). `--thread N` marks thread N updated. |
+| `reader lint <doc.md>` | Check the doc against `WRITING.md` without sending it. |
 | `reader reply N "text"` | Answer thread N on the tablet. |
 | `reader status` | Docs, threads, messages. |
 | `reader serve` / `stop` | Start or stop the hub (open and push start it). |
@@ -24,6 +25,8 @@ CLI: `~/.claude/skills/reader/bin/reader` (built by `make hub-build` in the repo
 ## Writing the doc
 
 Read `WRITING.md` in this skill before writing a doc for the tablet: column widths, `chart` blocks (stats, bar, line), images and the colour palette. `samples/showcase.md` in the repo uses every block type.
+
+`reader open` and `reader push` lint the doc first and print one line per finding on stderr: `file:line: warn|error: what (fix: how)`. Fix every finding before asking for review; run `reader lint <doc.md>` to check without sending. Warnings never block. Errors (a chart that won't render, a diagram line over 120 columns, a missing or unsupported image) stop the push with a non-zero exit; `--force` sends anyway, only when the owner asks for it.
 
 ## Answering `[Reader] #N`
 

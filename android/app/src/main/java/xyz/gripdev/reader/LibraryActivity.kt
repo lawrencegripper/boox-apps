@@ -37,7 +37,7 @@ class LibraryActivity : Activity() {
         scroll.addView(list)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(View(this).apply { setBackgroundColor(Color.BLACK) }, LinearLayout.LayoutParams(-1, (1 * d).toInt().coerceAtLeast(1)))
-        status = text("", 15f).apply { setPadding(0, p / 2, 0, 0) }
+        status = text("", 15f).apply { setPadding(0, p / 2, 0, 0); setOnClickListener { showFailed(this@LibraryActivity) } }
         root.addView(status)
         setContentView(root)
     }
@@ -204,4 +204,17 @@ class LibraryActivity : Activity() {
     companion object {
         private val GREY = Color.rgb(0x6B, 0x6B, 0x6B)
     }
+}
+
+/** Comments the hub refused stay on the tablet; the reviewer decides to retry or let them go. */
+fun showFailed(a: android.app.Activity) {
+    val n = Hub.failedCount
+    if (n == 0) return
+    android.app.AlertDialog.Builder(a)
+        .setTitle("$n not sent")
+        .setMessage("The hub refused ${if (n == 1) "this item" else "these items"}: ${Hub.failedReason()}. Retry sends them again; discard deletes them from the tablet.")
+        .setPositiveButton("Retry") { _, _ -> Hub.retryFailed() }
+        .setNegativeButton("Discard") { _, _ -> Hub.discardFailed() }
+        .setNeutralButton("Cancel", null)
+        .show()
 }

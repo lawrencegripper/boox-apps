@@ -87,6 +87,9 @@ pub struct State {
     labels: BTreeMap<String, String>,
     #[serde(default)]
     undelivered: BTreeMap<String, Vec<String>>,
+    // tablet operation ids already applied, so a retried settle/delete/update is not applied twice
+    #[serde(default)]
+    ops: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -133,6 +136,13 @@ struct Msg {
     dur_ms: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file: Option<String>,
+    // transcribed (voice) and delivered or queued for its session; messages saved before this field existed were
+    #[serde(default = "yes")]
+    forwarded: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Msg {
@@ -163,6 +173,7 @@ pub struct Hub {
     transcribe_cmd: Option<Vec<String>>,
     dirty: Notify,
     key: SecretKey,
+    seen_spans: Mutex<(std::collections::HashSet<String>, std::collections::VecDeque<String>)>,
 }
 
 /// One span per API call, whichever transport it came in on.
@@ -344,6 +355,7 @@ impl Hub {
             transcribe_cmd: cmd_setting("READER_TRANSCRIBE", "transcribe"),
             dirty: Notify::new(),
             key,
+            seen_spans: Mutex::new(Default::default()),
         }))
     }
 
@@ -357,10 +369,48 @@ impl Hub {
     }
 
     pub fn flush(&self) {
+        use std::io::Write;
         let Ok(s) = serde_json::to_string(&*self.st.lock().unwrap()) else { return };
         let tmp = self.dir.join("state.tmp");
-        if std::fs::write(&tmp, s).is_ok() {
+        let ok = std::fs::File::create(&tmp).and_then(|mut f| {
+            f.write_all(s.as_bytes())?;
+            f.sync_all()
+        });
+        if ok.is_ok() {
             let _ = std::fs::rename(tmp, self.dir.join("state.json"));
+        }
+    }
+
+    /// Writes state before a request is acknowledged, so a 200 means the tablet can forget the item.
+    async fn flush_now(self: &Arc<Self>) {
+        let h = self.clone();
+        let _ = tokio::task::spawn_blocking(move || h.flush()).await;
+    }
+
+    /// True if this tablet operation id was already applied; records it otherwise.
+    fn seen_op(st: &mut State, op: Option<&str>) -> bool {
+        let Some(op) = op.filter(|o| !o.is_empty()) else { return false };
+        if st.ops.iter().any(|o| o == op) {
+            return true;
+        }
+        st.ops.push(op.to_string());
+        let n = st.ops.len();
+        if n > 1000 {
+            st.ops.drain(..n - 1000);
+        }
+        false
+    }
+
+    /// Restarts transcription and delivery for messages a previous run accepted but never handed to a session.
+    pub fn resume_forwards(self: &Arc<Self>) {
+        let pending: Vec<(String, Msg)> = {
+            let st = self.st.lock().unwrap();
+            st.threads.iter().flat_map(|(tid, t)| t.msgs.iter().filter(|m| m.author == "me" && !m.forwarded).map(move |m| (tid.clone(), m.clone()))).collect()
+        };
+        for (tid, msg) in pending {
+            log(&format!("resuming forward of {} in {tid}", msg.id));
+            let span = info_span!(parent: None, "hub.forward", traceparent = "", doc = "", thread = tid.as_str(), label = "", kind = msg.kind.as_str(), resumed = true);
+            tokio::spawn(self.clone().forward(tid, msg).instrument(span));
         }
     }
 
@@ -465,13 +515,14 @@ impl Hub {
         self.st.lock().unwrap().docs.get(did).and_then(|d| d.pane.clone())
     }
 
-    async fn deliver(&self, did: &str, text: String) {
+    /// Delivers now or queues for the retry loop; false when queued.
+    async fn deliver(&self, did: &str, text: String) -> bool {
         let pane = self.pane_of(did);
         let span = info_span!("hub.deliver", doc = did, pane = pane.as_deref().unwrap_or(""), delivered = Empty, error = Empty);
         let ok = self.try_deliver(pane, &text).instrument(span.clone()).await;
         span.record("delivered", ok);
         if ok {
-            return;
+            return true;
         }
         {
             let mut st = self.st.lock().unwrap();
@@ -479,6 +530,31 @@ impl Hub {
             self.save_locked(&st);
         }
         log(&format!("queued undelivered prompt for {did}"));
+        false
+    }
+
+    /// Threads in a doc whose prompts are queued show "waiting" on the tablet until the session takes them.
+    fn set_waiting(&self, did: &str, tid: Option<&str>, waiting: bool) {
+        let changed: Vec<(String, String, String)> = {
+            let mut st = self.st.lock().unwrap();
+            let labels = st.labels.clone();
+            let mut out = vec![];
+            for (id, t) in st.threads.iter_mut() {
+                if t.doc.as_deref() != Some(did) || tid.is_some_and(|x| x != id) {
+                    continue;
+                }
+                let next = if waiting { "waiting" } else if t.status == "waiting" { "open" } else { continue };
+                if t.status != next {
+                    t.status = next.into();
+                    out.push((id.clone(), labels.get(id).cloned().unwrap_or_default(), next.to_string()));
+                }
+            }
+            self.save_locked(&st);
+            out
+        };
+        for (tid, label, status) in changed {
+            self.emit(json!({"type": "status", "doc": did, "thread": tid, "label": label, "status": status}));
+        }
     }
 
     pub async fn retry_undelivered(self: Arc<Self>) {
@@ -502,10 +578,17 @@ impl Hub {
                     }
                     self.save_locked(&st);
                 }
-                let mut st = self.st.lock().unwrap();
-                if st.undelivered.get(&did).is_some_and(|v| v.is_empty()) {
-                    st.undelivered.remove(&did);
-                    self.save_locked(&st);
+                let drained = {
+                    let mut st = self.st.lock().unwrap();
+                    let d = st.undelivered.get(&did).is_some_and(|v| v.is_empty());
+                    if d {
+                        st.undelivered.remove(&did);
+                        self.save_locked(&st);
+                    }
+                    d
+                };
+                if drained {
+                    self.set_waiting(&did, None, false);
                 }
             }
         }
@@ -595,7 +678,12 @@ impl Hub {
         let mut file = None;
         for (bytes, ext) in payloads {
             let f = self.files.join(format!("{label}-{}.{ext}", slug(&mid)));
-            if std::fs::write(&f, bytes).is_ok() {
+            let ok = std::fs::File::create(&f).and_then(|mut h| {
+                use std::io::Write;
+                h.write_all(&bytes)?;
+                h.sync_all()
+            });
+            if ok.is_ok() {
                 file = Some(f.to_string_lossy().to_string());
             }
         }
@@ -611,6 +699,7 @@ impl Hub {
                 text: sv("text"),
                 dur_ms: body.get("durMs").cloned().unwrap_or(json!(0)),
                 file,
+                forwarded: false,
             };
             let th = st.threads.get_mut(&tid).unwrap();
             th.msgs.push(msg.clone());
@@ -634,7 +723,7 @@ impl Hub {
     }
 
     async fn forward(self: Arc<Self>, tid: String, mut msg: Msg) {
-        if msg.kind == "voice" {
+        if msg.kind == "voice" && msg.text.is_none() {
             if let Some(f) = msg.file.clone() {
                 let span = info_span!("hub.transcribe", file = f.as_str(), chars = Empty, error = Empty);
                 let text = match self.transcribe(Path::new(&f)).instrument(span.clone()).await {
@@ -709,13 +798,26 @@ impl Hub {
             ));
             (did, lines.join("\n"))
         };
-        self.deliver(&did, text).await;
+        let delivered = self.deliver(&did, text).await;
+        {
+            let mut st = self.st.lock().unwrap();
+            if let Some(m) = st.threads.get_mut(&tid).and_then(|t| t.msgs.iter_mut().find(|m| m.id == msg.id)) {
+                m.forwarded = true;
+            }
+            self.save_locked(&st);
+        }
+        if !delivered {
+            self.set_waiting(&did, Some(&tid), true);
+        }
     }
 
-    async fn handle_update(self: &Arc<Self>, r: &str) -> u16 {
+    async fn handle_update(self: &Arc<Self>, r: &str, op: Option<&str>) -> u16 {
         let (tid, label, did, src) = {
             let mut st = self.st.lock().unwrap();
             let Some(tid) = Self::thread_by_ref(&st, r) else { return 404 };
+            if Self::seen_op(&mut st, op) {
+                return 200;
+            }
             let label = st.labels[&tid].clone();
             let th = st.threads.get_mut(&tid).unwrap();
             th.status = "updating".into();
@@ -730,7 +832,15 @@ impl Hub {
         let hub = self.clone();
         let tp = crate::trace::traceparent_of(&Span::current());
         let span = info_span!(parent: None, "hub.update.deliver", traceparent = tp.as_str(), doc = did.as_str());
-        tokio::spawn(async move { hub.deliver(&did, text).await }.instrument(span));
+        self.flush_now().await;
+        tokio::spawn(
+            async move {
+                if !hub.deliver(&did, text).await {
+                    hub.set_waiting(&did, Some(&tid), true);
+                }
+            }
+            .instrument(span),
+        );
         200
     }
 
@@ -942,6 +1052,18 @@ impl Hub {
                     None => (404, json!({"error": "unknown doc"})),
                 }
             }
+            "/doc/threads" => {
+                let st = self.st.lock().unwrap();
+                let Some(did) = q.get("id").filter(|id| st.docs.contains_key(*id)) else { return (404, json!({"error": "unknown doc"})) };
+                let ths: Vec<Value> = st
+                    .threads
+                    .values()
+                    .filter(|t| t.doc.as_ref() == Some(did))
+                    .map(|t| json!({"id": t.id, "label": st.labels.get(&t.id), "status": t.status, "page": t.page, "quote": t.quote, "anchor": t.anchor,
+                        "msgs": t.msgs.iter().map(|m| m.public()).collect::<Vec<_>>()}))
+                    .collect();
+                (200, json!({"threads": ths}))
+            }
             "/threads" => {
                 let st = self.st.lock().unwrap();
                 let did = q.get("doc");
@@ -982,6 +1104,7 @@ impl Hub {
                 cur.record("kind", b["kind"].as_str().unwrap_or(""));
                 let (label, msg) = self.add_message(&b);
                 cur.record("label", label.as_str());
+                self.flush_now().await;
                 if let Some(msg) = msg.filter(|m| m.author == "me") {
                     let tid = b["thread"].as_str().unwrap_or_default().to_string();
                     // detached so the request span ends when the response is sent, not when transcription and delivery finish
@@ -1004,7 +1127,7 @@ impl Hub {
             "/update" => {
                 let r = b.get("thread").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
                 Span::current().record("label", r.as_str());
-                let code = self.handle_update(&r).await;
+                let code = self.handle_update(&r, b.get("op").and_then(|v| v.as_str())).await;
                 (code, if code == 200 { json!({}) } else { json!({"error": "unknown thread"}) })
             }
             "/doc" => {
@@ -1024,10 +1147,14 @@ impl Hub {
                 Span::current().record("doc", id.as_str());
                 {
                     let mut st = self.st.lock().unwrap();
+                    if Self::seen_op(&mut st, b.get("op").and_then(|v| v.as_str())) {
+                        return (200, json!({"ok": true, "duplicate": true}));
+                    }
                     let Some(d) = st.docs.get_mut(&id) else { return (404, json!({"error": "unknown doc"})) };
                     d.settled = settled;
                     self.save_locked(&st);
                 }
+                self.flush_now().await;
                 self.emit(json!({"type": "docs", "doc": id}));
                 (200, json!({"ok": true, "settled": settled}))
             }
@@ -1036,6 +1163,9 @@ impl Hub {
                 Span::current().record("doc", id.as_str());
                 let files: Vec<String> = {
                     let mut st = self.st.lock().unwrap();
+                    if Self::seen_op(&mut st, b.get("op").and_then(|v| v.as_str())) {
+                        return (200, json!({"ok": true, "duplicate": true}));
+                    }
                     if st.docs.remove(&id).is_none() {
                         return (404, json!({"error": "unknown doc"}));
                     }
@@ -1051,6 +1181,7 @@ impl Hub {
                     self.save_locked(&st);
                     files
                 };
+                self.flush_now().await;
                 let _ = std::fs::remove_file(self.files.join("docs").join(format!("{id}.md")));
                 for f in files {
                     let _ = std::fs::remove_file(&f);
@@ -1080,11 +1211,26 @@ impl Hub {
             "/trace" => {
                 let spans = b.get("spans").and_then(|v| v.as_array()).cloned().unwrap_or_default();
                 Span::current().record("spans", spans.len());
+                let mut seen = self.seen_spans.lock().unwrap();
                 for mut sp in spans {
-                    if sp.is_object() {
-                        sp["source"] = json!("tablet");
-                        crate::trace::write(sp);
+                    if !sp.is_object() {
+                        continue;
                     }
+                    // a batch is re-sent when its response is lost; keep each span once
+                    let sid = sp.get("span_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if !sid.is_empty() {
+                        if !seen.0.insert(sid.clone()) {
+                            continue;
+                        }
+                        seen.1.push_back(sid);
+                        if seen.1.len() > 20000 {
+                            if let Some(old) = seen.1.pop_front() {
+                                seen.0.remove(&old);
+                            }
+                        }
+                    }
+                    sp["source"] = json!("tablet");
+                    crate::trace::write(sp);
                 }
                 (200, json!({"ok": true}))
             }

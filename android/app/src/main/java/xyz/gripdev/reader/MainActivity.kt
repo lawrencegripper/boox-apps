@@ -21,7 +21,6 @@ import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -37,7 +36,6 @@ import com.onyx.android.sdk.pen.RawInputCallback
 import com.onyx.android.sdk.pen.TouchHelper
 import com.onyx.android.sdk.pen.data.TouchPointList
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -75,6 +73,17 @@ class MainActivity : Activity() {
     private var base: Bitmap? = null
     private var baseCanvas: Canvas? = null
     private val sessionFile get() = File(filesDir, "session-$docId.jsonl")
+    // ids of strokes whose comment reached the outbox; strokes missing here are sent again after a restart
+    private val sentFile get() = File(filesDir, "sent-$docId.txt")
+
+    private fun markSent(ids: List<Long>) {
+        if (docId.isEmpty() || ids.isEmpty()) return
+        sentFile.appendText(ids.joinToString("\n", postfix = "\n"))
+    }
+
+    private fun clearInk() {
+        items.clear(); sentStrokes.clear(); sentFile.delete(); persist()
+    }
     private val pagePrefs by lazy { getSharedPreferences("pages", MODE_PRIVATE) }
     private fun layoutKey() = "v${Hub.version(docId)}:${ReaderPrefs.layoutKey()}"
 
@@ -161,6 +170,7 @@ class MainActivity : Activity() {
         root.addView(surface, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         status = TextView(this).apply {
             setTextColor(Color.BLACK); textSize = 13f; setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt()); maxLines = 2
+            setOnClickListener { showFailed(this@MainActivity) }
         }
         root.addView(View(this).apply { setBackgroundColor(Color.BLACK) }, LinearLayout.LayoutParams(-1, (1 * d).toInt().coerceAtLeast(1)))
         root.addView(status)
@@ -215,7 +225,7 @@ class MainActivity : Activity() {
         fun relayoutFor(change: () -> Unit) {
             sendPendingInk()
             change()
-            items.clear(); sentStrokes.clear(); persist()
+            clearInk()
             doc?.let { relayout(it.width, it.height) }
             layoutChanged = true
         }
@@ -268,7 +278,7 @@ class MainActivity : Activity() {
     private fun toggleNotes(on: Boolean) {
         sendPendingInk()
         ReaderPrefs.notes = on
-        items.clear(); sentStrokes.clear(); persist()
+        clearInk()
         doc?.let { relayout(it.width, it.height) }
         updateLabels()
         requestRedraw("notes toggled", gc = true)
@@ -295,7 +305,10 @@ class MainActivity : Activity() {
         File(filesDir, "session-$docId.json").delete()
         page = pagePrefs.getInt(docId, 0)
         items += Store.load(sessionFile, layoutKey())
-        sentStrokes += items.map { it.id }
+        if (!sentFile.exists()) markSent(items.map { it.id })
+        val sent = runCatching { sentFile.readLines().mapNotNull { it.trim().toLongOrNull() }.toSet() }.getOrDefault(emptySet())
+        sentStrokes += items.map { it.id }.filter { it in sent }
+        if (items.any { it is InkStroke && it.id !in sentStrokes }) { handler.removeCallbacks(flushInk); handler.postDelayed(flushInk, 2500) }
         val md = Hub.md(docId)
         docMd = md ?: "# ${Hub.docs[docId]?.title?.ifEmpty { null } ?: "Not downloaded yet"}\n\nThis document will appear when the tablet next reaches the hub."
         prevMd = Hub.prevMd(docId)
@@ -473,10 +486,11 @@ class MainActivity : Activity() {
     /** The strokes are already on the panel, so a send only needs the margin repainted for its new card. */
     private fun sendPendingInk(redraw: Boolean = true) {
         handler.removeCallbacks(flushInk)
-        val dl = doc ?: return
-        val b = base ?: return
         val pending = items.filterIsInstance<InkStroke>().filter { it.id !in sentStrokes }
         if (pending.isEmpty()) return
+        // ink left unsent by a previous run can be found before the page is laid out
+        val dl = doc ?: run { handler.postDelayed(flushInk, 1000); return }
+        val b = base ?: run { handler.postDelayed(flushInk, 1000); return }
         val span = Trace.start("ink.send", null, "doc" to docId, "strokes" to pending.size, "pen_up_ms" to (SystemClock.uptimeMillis() - lastPen))
         val prevSpan = Trace.enter(span)
         try { sendGroups(dl, b, pending, span) } finally { Trace.exit(prevSpan); span.end() }
@@ -505,13 +519,13 @@ class MainActivity : Activity() {
                 dy = g.box.top - blks.first().top, docV = Hub.version(docId))
             val msgId = "m${SystemClock.elapsedRealtimeNanos()}"
             val f = File(File(filesDir, "ink").apply { mkdirs() }, "$msgId.png")
-            Hub.postLater(th, Msg(msgId, "me", "ink", null, f.path, 0)) {
-                val png = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            val ids = g.strokes.map { it.id }
+            Hub.postLater(th, Msg(msgId, "me", "ink", null, f.path, 0), onQueued = { markSent(ids) }) {
+                java.io.FileOutputStream(f).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out); out.fd.sync() }
                 bmp.recycle()
-                f.writeBytes(png)
-                JSONObject().put("png_b64", Base64.encodeToString(png, Base64.NO_WRAP))
+                JSONObject().put("png_file", f.path)
             }
-            sentStrokes += g.strokes.map { it.id }
+            sentStrokes += ids
         }
         span.attr("groups", groups.size)
     }
@@ -550,9 +564,7 @@ class MainActivity : Activity() {
                 dy = blk?.let { a.y - it.top } ?: 0f, docV = Hub.version(docId))
         }
         Trace.span("voice.send", "doc" to docId, "dur_ms" to dur, "bytes" to f.length(), "attached" to (recThread != null)) {
-            Hub.postLater(th, Msg("m${SystemClock.elapsedRealtimeNanos()}", "me", "voice", null, f.path, dur)) {
-                JSONObject().put("audio_b64", Base64.encodeToString(f.readBytes(), Base64.NO_WRAP))
-            }
+            Hub.post(th, Msg("m${SystemClock.elapsedRealtimeNanos()}", "me", "voice", null, f.path, dur), JSONObject().put("audio_file", f.path))
         }
         Hub.save()
         setStatus("Voice note sent (${fmt(dur)})" + (if (recThread != null) " with your ink" else "") + ". Transcribing on the hub...")
@@ -600,7 +612,7 @@ class MainActivity : Activity() {
             }
         }.sortedBy { it.second }
         for ((t, y) in visible) {
-            val head = "#${t.label ?: "…"}  " + when (t.status) { "replied" -> "Claude replied"; "updated" -> "✓ updated"; "update requested", "updating" -> "updating…"; else -> if (t.msgs.any { it.author == "claude" }) "" else "sent" }
+            val head = "#${t.label ?: "…"}  " + when (t.status) { "replied" -> "Claude replied"; "updated" -> "✓ updated"; "update requested", "updating" -> "updating…"; "waiting" -> "waiting for the session"; else -> if (t.msgs.any { it.author == "claude" }) "" else "sent" }
             val body = Hub.summary(t)
             val hl = StaticLayout.Builder.obtain(head, 0, head.length, cardHead, (w - 2 * pad).toInt()).build()
             val bl = StaticLayout.Builder.obtain(body, 0, body.length, cardText, (w - 2 * pad).toInt())

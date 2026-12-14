@@ -51,12 +51,12 @@ object Store {
         }
     }
 
+    // synchronous: a stroke is only on disk here until its comment is queued, and appends are tiny
     fun append(f: File, item: Item, layout: String) {
         val line = toJson(item, full = true).toString()
-        Io.run {
-            if (!f.exists()) f.writeText(header(layout) + "\n")
-            f.appendText(line + "\n")
-        }
+        Io.sync()
+        if (!f.exists()) f.writeText(header(layout) + "\n")
+        f.appendText(line + "\n")
     }
 
     /** Ink is in screen coordinates, so it is dropped when the layout it was drawn on has changed. */

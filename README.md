@@ -103,7 +103,7 @@ transcribe = "whisper-cli -m ~/models/ggml-base.en.bin -nt -np -f"
 
 ## Use
 
-In a Claude Code session: `/reader open path/to/doc.md`, or ask Claude to "send this to the reader". See [`skill/SKILL.md`](skill/SKILL.md) for the commands and [`skill/WRITING.md`](skill/WRITING.md) for page widths, charts, images and colour. `make help` lists the dev tasks.
+In a Claude Code session: `/reader open path/to/doc.md`, or ask Claude to "send this to the reader". `reader open` and `reader push` lint the doc against `skill/WRITING.md` first (`reader lint` runs the same checks alone); errors block unless `--force`. See [`skill/SKILL.md`](skill/SKILL.md) for the commands and [`skill/WRITING.md`](skill/WRITING.md) for page widths, charts, images and colour. `make help` lists the dev tasks.
 
 ## Security model
 

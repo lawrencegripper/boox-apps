@@ -41,6 +41,18 @@ echo "--- src validation"
 printf 'x' > "$READER_STATE/notes.txt"
 $R push "$READER_STATE/notes.txt" 2>&1 | tail -1
 L -o /dev/null -w "socket /doc missing src file: %{http_code}\n" -X POST -d '{"src":"/nope/x.md","md":"x"}' http://localhost/doc
+echo "--- lint"
+BAD="$READER_STATE/2026-12-14-demo/bad.md"
+{
+  printf '# Lint test\n\n'
+  printf '```chart\n{"type": "bar", "unit": "ms", "labels": ["a", "b"], "series": [{"name": "x", "values": [1]}]}\n```\n\n'
+  printf '| a | b | c | d | e |\n|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 |\n\n'
+  printf '```\n%s\n```\n\n' "$(printf 'x%.0s' $(seq 1 130))"
+  printf 'See ![diagram](missing.png).\n'
+} > "$BAD"
+$R lint "$BAD" 2>&1 | sed "s#$READER_STATE#\$STATE#"; echo "lint exit: ${PIPESTATUS[0]}"
+$R push "$BAD" >/dev/null 2>&1; echo "push with errors exit: $? (want non-zero, nothing sent)"
+$R push "$BAD" --force 2>/dev/null | jq -c '{id, version}'
 echo "--- open"
 $R open "$DOC"
 curl -s "${H[@]}" "$U/events?since=0" | jq -c '.events[] | {type, doc, version}'
@@ -103,6 +115,50 @@ curl -s "${H[@]}" "$U/events?since=0" | jq -c '[.events[] | select(.type=="docs"
 echo "--- long-poll since>seq"
 curl -s -m 5 "${H[@]}" "$U/events?since=99999" | jq -c '{seq, n: (.events|length)}'
 grep -E "deliver|queued|not running a Claude|Traceback" $READER_STATE/hub.log | head -6
+echo "--- durability: hub killed mid-transcribe resumes after restart"
+$R stop >/dev/null; sleep 0.5
+export READER_TRANSCRIBE="sh -c 'sleep 3; echo slow transcript'"
+$R serve >/dev/null
+$R open "$DOC" >/dev/null
+ID=$(curl -s "${H[@]}" $U/docs | jq -r '.docs[0].id')
+jq -n --arg a "$A" --arg d "$ID" '{doc:$d,thread:"tK",id:"mK",author:"me",kind:"voice",page:0,quote:"Hello world.",durMs:2000,audio_b64:$a}' \
+  | curl -s -o /dev/null -w "voice accepted: %{http_code}\n" "${H[@]}" -X POST --data-binary @- $U/messages
+kill -9 "$(cat $READER_STATE/hub.pid)"; sleep 0.3
+curl -s -m 1 $U/docs >/dev/null 2>&1 && echo "hub still up?" || echo "hub killed (kill -9) during transcription"
+$R serve >/dev/null
+for i in $(seq 1 40); do grep -q "slow transcript" "$READER_STATE/delivered.log" 2>/dev/null && break; sleep 0.3; done
+L "http://localhost/threads?doc=$ID" | jq -c '.threads.tK.msgs[] | {id, text}'
+echo "deliveries of mK after restart: $(grep -c 'slow transcript' "$READER_STATE/delivered.log") (want 1)"
+grep "resuming forward" $READER_STATE/hub.log | tail -1
+echo "--- durability: message acknowledged then kill -9 is still there"
+jq -n --arg d "$ID" '{doc:$d,thread:"tW",id:"mW",author:"me",kind:"text",page:0,quote:"Hello world.",text:"written before the crash"}' \
+  | curl -s -o /dev/null -w "text accepted: %{http_code}\n" "${H[@]}" -X POST --data-binary @- $U/messages
+kill -9 "$(cat $READER_STATE/hub.pid)"; sleep 0.3
+$R serve >/dev/null
+L "http://localhost/threads?doc=$ID" | jq -c '[.threads.tW.msgs[] | .text]'
+for i in $(seq 1 20); do grep -q "written before the crash" "$READER_STATE/delivered.log" 2>/dev/null && break; sleep 0.3; done
+echo "deliveries of mW: $(grep -c 'written before the crash' "$READER_STATE/delivered.log") (want 1)"
+echo "--- idempotent retries"
+curl -s "${H[@]}" -X POST -d "{\"id\":\"$ID\",\"settled\":true,\"op\":\"op-settle-1\"}" $U/docs/settle; echo
+curl -s "${H[@]}" -X POST -d "{\"id\":\"$ID\",\"settled\":true,\"op\":\"op-settle-1\"}" $U/docs/settle; echo " (same op again)"
+LBL=$(L "http://localhost/threads?doc=$ID" | jq -r '.labels.tW')
+before=$(grep -c "pressed Update document" "$READER_STATE/delivered.log")
+curl -s -o /dev/null -w "update: %{http_code}\n" "${H[@]}" -X POST -d "{\"thread\":\"$LBL\",\"op\":\"op-upd-1\"}" $U/update
+curl -s -o /dev/null -w "update retried: %{http_code}\n" "${H[@]}" -X POST -d "{\"thread\":\"$LBL\",\"op\":\"op-upd-1\"}" $U/update
+sleep 1
+echo "update prompts delivered: $(( $(grep -c "pressed Update document" "$READER_STATE/delivered.log") - before )) (want 1)"
+echo "--- a comment for a deleted doc is refused with a reason (the tablet keeps it as failed)"
+jq -n '{doc:"gone-doc",thread:"tG",id:"mG",author:"me",kind:"text",text:"x"}' | curl -s -w " %{http_code}\n" "${H[@]}" -X POST --data-binary @- $U/messages
+echo "--- tablet can rebuild a doc's threads after being offline"
+curl -s "${H[@]}" "$U/doc/threads?id=$ID" | jq -c '{n: (.threads|length), has_file: ([.threads[].msgs[] | has("file")] | any), statuses: [.threads[].status]}'
+curl -s -o /dev/null -w "doc/threads unknown: %{http_code}\n" "${H[@]}" "$U/doc/threads?id=nope"
+echo "--- waiting status while the session is gone"
+rm -f "$READER_STATE/agent-ok"
+jq -n --arg d "$ID" '{doc:$d,thread:"tQ",id:"mQ",author:"me",kind:"text",page:0,quote:"Hello world.",text:"nobody home"}' | curl -s -o /dev/null "${H[@]}" -X POST --data-binary @- $U/messages
+for i in $(seq 1 20); do curl -s "${H[@]}" "$U/doc/threads?id=$ID" | jq -e '.threads[] | select(.id=="tQ" and .status=="waiting")' >/dev/null && break; sleep 0.3; done
+curl -s "${H[@]}" "$U/doc/threads?id=$ID" | jq -c '.threads[] | select(.id=="tQ") | {id, status}'
+$R status | grep "waiting for its session"
+touch "$READER_STATE/agent-ok"
 echo "--- trace"
 TID=$(printf 'a%.0s' $(seq 1 32)); PSID=$(printf 'b%.0s' $(seq 1 16))
 curl -s -o /dev/null -w "docs with traceparent: %{http_code}\n" "${H[@]}" -H "traceparent: 00-$TID-$PSID-01" $U/docs

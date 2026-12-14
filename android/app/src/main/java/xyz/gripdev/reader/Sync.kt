@@ -25,7 +25,7 @@ class DocInfo(
     var settled: Boolean = false,
 )
 
-class HttpError(val code: Int) : RuntimeException("HTTP $code")
+class HttpError(val code: Int, val reason: String = "") : RuntimeException("HTTP $code $reason")
 
 /** Docs, threads, outbox and the hub connection. Survives activity switches. */
 object Hub {
@@ -41,6 +41,9 @@ object Hub {
     val threads = linkedMapOf<String, ReviewThread>()
     val docs = linkedMapOf<String, DocInfo>()
     private val outbox = ArrayDeque<JSONObject>()
+    // items the hub refused (e.g. their doc was deleted); kept so nothing is dropped silently
+    private val failedItems = ArrayList<JSONObject>()
+    private var backoffMs = 0L
     private val lock = Object()
     private var seq = 0
     var online = false; private set
@@ -99,6 +102,19 @@ object Hub {
     }
 
     val queued get() = synchronized(lock) { outbox.size }
+    val failedCount get() = synchronized(lock) { failedItems.size }
+    fun failedReason(): String = synchronized(lock) { failedItems.lastOrNull()?.optString("failed") ?: "" }
+
+    fun retryFailed() {
+        synchronized(lock) { failedItems.forEach { it.remove("failed"); outbox.addLast(it) }; failedItems.clear(); backoffMs = 0; persist(); lock.notifyAll() }
+        Trace.event("outbox.retry_failed")
+        changed()
+    }
+
+    fun discardFailed() {
+        synchronized(lock) { Trace.event("outbox.discard_failed", "count" to failedItems.size); failedItems.clear(); persist() }
+        changed()
+    }
 
     fun statusLine(): String {
         val q = queued
@@ -108,7 +124,8 @@ object Hub {
             online -> "● connected (USB)"
             else -> "○ offline"
         }
-        return "$net · " + if (q > 0) "$q waiting to send" else "all sent"
+        val f = failedCount
+        return "$net · " + (if (q > 0) "$q waiting to send" else "all sent") + (if (f > 0) " · $f not sent: ${failedReason()} (tap to retry)" else "")
     }
 
     fun version(doc: String) = docs[doc]?.version ?: 0
@@ -136,7 +153,7 @@ object Hub {
     }
 
     /** Shows the message now and queues it once `payload` (PNG or audio encoding) has run off the main thread. */
-    fun postLater(thread: ReviewThread, msg: Msg, payload: () -> JSONObject) {
+    fun postLater(thread: ReviewThread, msg: Msg, onQueued: () -> Unit = {}, payload: () -> JSONObject) {
         thread.msgs += msg
         threads[thread.id] = thread
         changed()
@@ -146,6 +163,7 @@ object Hub {
             main.post {
                 thread.msgs.remove(msg)
                 post(thread, msg, extra, tp)
+                onQueued()
             }
         }
     }
@@ -178,12 +196,46 @@ object Hub {
         enqueue("/update", JSONObject().put("thread", thread.label ?: thread.id))
     }
 
+    // the item is on disk before this returns, so a kill right after "sent" in the UI loses nothing
     private fun enqueue(path: String, body: JSONObject, tp: String? = Trace.current()?.traceparent) {
-        val item = JSONObject().put("path", path).put("body", body)
+        val oid = java.util.UUID.randomUUID().toString()
+        if (path != "/messages") body.put("op", oid)
+        val item = JSONObject().put("oid", oid).put("path", path).put("body", body)
         tp?.let { item.put("tp", it) }
         synchronized(lock) { outbox.addLast(item); persist(); lock.notifyAll() }
         changed()
     }
+
+    /** Ink PNGs and voice audio stay as files in the outbox and are only encoded when sent. */
+    private fun wireBody(body: JSONObject): String {
+        val b = JSONObject(body.toString())
+        for ((fileKey, b64Key) in listOf("png_file" to "png_b64", "audio_file" to "audio_b64")) {
+            val path = b.optString(fileKey).ifEmpty { null } ?: continue
+            val f = File(path)
+            if (!f.exists()) throw HttpError(410, "attachment missing on the tablet")
+            b.put(b64Key, android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP))
+            b.remove(fileKey)
+        }
+        return b.toString()
+    }
+
+    private fun moveToFailed(item: JSONObject, reason: String) {
+        synchronized(lock) {
+            if (outbox.firstOrNull() === item) outbox.removeFirst() else outbox.remove(item)
+            failedItems += item.put("failed", reason)
+            persist()
+        }
+        Trace.event("outbox.failed", "path" to item.optString("path"), "reason" to reason)
+        changed()
+    }
+
+    /** Waits out a backoff, but wakes as soon as a transport comes back or new work arrives. */
+    private fun backoff() {
+        backoffMs = if (backoffMs == 0L) 1000 else minOf(backoffMs * 2, 30_000)
+        synchronized(lock) { lock.wait(backoffMs) }
+    }
+
+    private fun wake() { synchronized(lock) { backoffMs = 0; lock.notifyAll() } }
 
     private fun sendLoop() {
         while (true) {
@@ -191,20 +243,21 @@ object Hub {
             try {
                 val parent = Trace.remoteParent(item.optString("tp").ifEmpty { null })
                 val res = Trace.span("outbox.send", "path" to item.getString("path"), "queued" to queued, parent = parent) {
-                    http("POST", item.getString("path"), item.getJSONObject("body").toString(), 15000)
+                    http("POST", item.getString("path"), wireBody(item.getJSONObject("body")), 15000)
                 }
                 res.optString("label").takeIf { it.isNotEmpty() }?.let { lab ->
                     threads[item.getJSONObject("body").optString("thread")]?.label = lab
                 }
-                synchronized(lock) { outbox.removeFirst(); persist() }
+                synchronized(lock) { outbox.remove(item); persist() }
+                backoffMs = 0
                 setOnline(true)
                 changed()
             } catch (e: HttpError) {
-                // a 4xx other than 401 will never succeed on retry (e.g. a doc the hub no longer has); drop it so the queue moves
-                if (e.code in 400..499 && e.code != 401) { synchronized(lock) { outbox.removeFirst(); persist() }; changed() }
-                else { failed(e); java.lang.Thread.sleep(3000) }
+                // a 4xx other than 401 won't succeed by retrying as is (e.g. its doc was deleted); park it where the reviewer can see it
+                if (e.code in 400..499 && e.code != 401) moveToFailed(item, e.reason.ifEmpty { "hub said ${e.code}" })
+                else { failed(e); backoff() }
             } catch (e: Exception) {
-                failed(e); java.lang.Thread.sleep(3000)
+                failed(e); backoff()
             }
         }
     }
@@ -329,12 +382,17 @@ object Hub {
         if (e is HttpError && e.code == 401) { token = null; setPaired(false); setOnline(true) } else setOnline(false)
     }
 
-    private fun setOnline(v: Boolean) { if (online != v) { online = v; Trace.event("online.change", "online" to v, "transport" to route); changed() } }
+    private fun setOnline(v: Boolean) {
+        if (online == v) return
+        online = v
+        Trace.event("online.change", "online" to v, "transport" to route)
+        if (v) wake()
+        changed()
+    }
     private fun setPaired(v: Boolean) { if (paired != v) { paired = v; Trace.event("pairing", "paired" to v, "has_peer" to (peer() != null)); changed() } }
 
     private fun setRoute(r: String) {
-        if (route != r) Trace.event("transport.change", "from" to route, "to" to r)
-        route = r
+        if (route != r) { Trace.event("transport.change", "from" to route, "to" to r); route = r; wake() }
     }
 
     @Volatile private var refreshQueued = false
@@ -369,14 +427,54 @@ object Hub {
                 if (d.optInt("version") > info.version || !hasMd(id)) fetch += id
             }
             docs.keys.filter { it !in onHub && !pendingFor(it) }.forEach { removeLocal(it) }
+            val back = synchronized(lock) { failedItems.filter { docOf(it) in onHub } }
+            if (back.isNotEmpty()) synchronized(lock) {
+                back.forEach { it.remove("failed"); failedItems.remove(it); outbox.addLast(it) }
+                persist(); lock.notifyAll()
+            }
             requestSave(); changed()
             fetch.forEach { fetchDoc(it, null) }
+            onHub.forEach { fetchThreads(it) }
         }
     }
 
-    // a queued settle/delete/message for this doc means the hub's view is about to change; don't overwrite it
-    private fun pendingFor(doc: String) = synchronized(lock) {
-        outbox.any { val b = it.optJSONObject("body"); b?.optString("id") == doc || b?.optString("doc") == doc }
+    private fun docOf(item: JSONObject): String {
+        val b = item.optJSONObject("body") ?: return ""
+        return b.optString("doc").ifEmpty { if (item.optString("path").startsWith("/docs/")) b.optString("id") else "" }
+    }
+
+    // a queued or failed settle/delete/message for this doc means the hub's view is about to change; don't overwrite it
+    private fun pendingFor(doc: String) = synchronized(lock) { outbox.any { docOf(it) == doc } || failedItems.any { docOf(it) == doc } }
+
+    /** Rebuilds threads and replies from the hub, for anything missed while offline or lost in a crash. */
+    private fun fetchThreads(id: String) {
+        kotlin.concurrent.thread(isDaemon = true) {
+            val res = runCatching { http("GET", "/doc/threads?id=$id", null, 15000) }.getOrNull() ?: return@thread
+            val arr = res.optJSONArray("threads") ?: return@thread
+            main.post {
+                var touched = false
+                for (i in 0 until arr.length()) {
+                    val h = arr.getJSONObject(i)
+                    val tid = h.getString("id")
+                    val t = threads.getOrPut(tid) {
+                        touched = true
+                        // position is unknown here; docV -1 makes the card follow its quoted block
+                        ReviewThread(tid, id, null, h.optInt("page"), h.optString("quote"), h.optString("anchor"), 0f, docV = -1)
+                    }
+                    if (!h.isNull("label")) t.label = h.optString("label")
+                    t.status = h.optString("status").ifEmpty { t.status }
+                    val ms = h.optJSONArray("msgs") ?: continue
+                    for (j in 0 until ms.length()) {
+                        val m = ms.getJSONObject(j)
+                        val text = if (m.isNull("text")) null else m.optString("text").ifEmpty { null }
+                        val existing = t.msgs.find { it.id == m.getString("id") }
+                        if (existing == null) { t.msgs += Msg(m.getString("id"), m.getString("author"), m.getString("kind"), text, null, m.optLong("durMs")); touched = true }
+                        else if (text != null && existing.text != text) { existing.text = text; touched = true }
+                    }
+                }
+                if (touched) { requestSave(); changed() }
+            }
+        }
     }
 
     private fun fetchDoc(id: String, label: String?) {
@@ -411,7 +509,7 @@ object Hub {
         when (ev.getString("type")) {
             "message" -> {
                 val m = ev.getJSONObject("msg")
-                val t = threads[ev.getString("thread")] ?: return
+                val t = threads[ev.getString("thread")] ?: run { fetchThreads(doc); return }
                 t.label = ev.optString("label", t.label)
                 // org.json turns JSON null into the string "null" via optString
                 val text = if (m.isNull("text")) null else m.optString("text").ifEmpty { null }
@@ -493,10 +591,12 @@ object Hub {
         val res = JSONObject(Tunnel.call(p.getString("hub"), p.optString("relay"), req.toString(), timeout))
         val code = res.optInt("status")
         if (code == 0) throw java.io.IOException(res.optString("body"))
-        if (code !in 200..299) throw HttpError(code)
+        if (code !in 200..299) throw HttpError(code, errorOf(res.optString("body")))
         setPaired(true)
         return JSONObject(res.optString("body").ifEmpty { "{}" })
     }
+
+    private fun errorOf(body: String) = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty().take(80)
 
     private val rng = java.security.SecureRandom()
 
@@ -528,14 +628,17 @@ object Hub {
             c.outputStream.use { it.write(body.toByteArray()) }
         }
         val code = c.responseCode
-        if (code !in 200..299) throw HttpError(code)
+        if (code !in 200..299) throw HttpError(code, errorOf(runCatching { c.errorStream?.bufferedReader()?.readText() }.getOrNull() ?: ""))
         setPaired(true)
         return JSONObject(c.inputStream.bufferedReader().readText())
     }
 
+    // called under `lock`; synchronous on purpose: the outbox is the only copy of unsent work
     private fun persist() {
-        val text = JSONArray(outbox.toList()).toString()
-        Io.run { File(dir, "outbox.json").writeText(text) }
+        val text = JSONObject().put("queue", JSONArray(outbox.toList())).put("failed", JSONArray(failedItems.toList())).toString()
+        val tmp = File(dir, "outbox.json.tmp")
+        java.io.FileOutputStream(tmp).use { it.write(text.toByteArray()); it.fd.sync() }
+        tmp.renameTo(File(dir, "outbox.json"))
     }
 
     private val saveNow = Runnable { save() }
@@ -588,8 +691,10 @@ object Hub {
             }
         }
         runCatching {
-            val a = JSONArray(File(dir, "outbox.json").readText())
-            for (i in 0 until a.length()) outbox.addLast(a.getJSONObject(i))
+            val text = File(dir, "outbox.json").readText()
+            val o = if (text.trimStart().startsWith("[")) JSONObject().put("queue", JSONArray(text)) else JSONObject(text)
+            o.optJSONArray("queue")?.let { a -> for (i in 0 until a.length()) outbox.addLast(a.getJSONObject(i)) }
+            o.optJSONArray("failed")?.let { a -> for (i in 0 until a.length()) failedItems += a.getJSONObject(i) }
         }
     }
 

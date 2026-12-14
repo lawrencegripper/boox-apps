@@ -7,7 +7,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
-import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -87,9 +86,7 @@ class ThreadActivity : Activity() {
         if (res == null) { status.text = "Too short. Hold, speak, then release."; return }
         val (f, dur) = res
         Trace.span("voice.send", "doc" to thread.doc, "thread" to (thread.label ?: thread.id), "dur_ms" to dur, "bytes" to f.length()) {
-            Hub.postLater(thread, Msg("m${SystemClock.elapsedRealtimeNanos()}", "me", "voice", null, f.path, dur)) {
-                JSONObject().put("audio_b64", Base64.encodeToString(f.readBytes(), Base64.NO_WRAP))
-            }
+            Hub.post(thread, Msg("m${SystemClock.elapsedRealtimeNanos()}", "me", "voice", null, f.path, dur), JSONObject().put("audio_file", f.path))
         }
         Hub.save()
         status.text = "Sent (${fmt(dur)}). Transcribing on the hub..."

@@ -1,5 +1,6 @@
 mod assets;
 mod hub;
+mod lint;
 mod trace;
 mod tracecli;
 
@@ -17,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "reader serve | stop | open <doc.md> | push <doc.md> [--thread N] | reply <N> \"text\" | settle <doc> | unsettle <doc> | delete <doc> | status | trace [trace_id|#N|doc] [--all] | logs [-f] [--since 10m] [--grep text] | pair | devices | revoke <name|id> | id";
+const USAGE: &str = "reader serve | stop | open <doc.md> [--force] | push <doc.md> [--thread N] [--force] | lint <doc.md> | reply <N> \"text\" | settle <doc> | unsettle <doc> | delete <doc> | status | trace [trace_id|#N|doc] [--all] | logs [-f] [--since 10m] [--grep text] | pair | devices | revoke <name|id> | id";
 const APP_DIR: &str = "/sdcard/Android/data/xyz.gripdev.reader/files";
 
 fn state_dir() -> PathBuf {
@@ -102,21 +103,44 @@ fn ensure() -> Result<()> {
     bail!("hub did not start, see {}", dir.join("hub.log").display())
 }
 
+/// Prints findings to stderr for the calling session; true when an error should block the push.
+fn run_lint(src: &std::path::Path, md: &str) -> bool {
+    let findings = lint::lint(md, src.parent().unwrap_or(std::path::Path::new(".")));
+    let shown = src.display().to_string();
+    for f in &findings {
+        eprintln!("{}", f.render(&shown));
+    }
+    findings.iter().any(|f| f.severity == lint::Severity::Error)
+}
+
+fn lint_cmd(args: &[String]) -> Result<()> {
+    let file = args.first().context(USAGE)?;
+    let src = std::path::absolute(file)?;
+    let md = std::fs::read_to_string(&src).with_context(|| format!("no such file {file}"))?;
+    if run_lint(&src, &md) {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn push(open: bool, args: &[String]) -> Result<()> {
     let file = args.first().context(USAGE)?;
     anyhow::ensure!(std::path::Path::new(file).is_file(), "no such file {file}");
     let src = std::path::absolute(file)?;
     hub::validate_src(&src.to_string_lossy()).map_err(anyhow::Error::msg)?;
     let md = std::fs::read_to_string(&src)?;
+    let force = args.iter().any(|a| a == "--force");
+    if run_lint(&src, &md) && !force {
+        eprintln!("not sent: fix the errors above, or pass --force to send anyway");
+        std::process::exit(2);
+    }
     let (md, warnings) = assets::inline_images(&md, src.parent().unwrap_or(std::path::Path::new(".")))?;
     for w in warnings {
         eprintln!("image not shipped: {w}");
     }
     let mut body = json!({"src": src.to_string_lossy(), "md": md, "pane": pane(), "open": open});
-    if let (Some(flag), Some(n)) = (args.get(1), args.get(2)) {
-        if flag == "--thread" {
-            body["thread"] = json!(n);
-        }
+    if let Some(n) = args.iter().position(|a| a == "--thread").and_then(|k| args.get(k + 1)) {
+        body["thread"] = json!(n);
     }
     ensure()?;
     println!("{}", api_ok("POST", "/doc", Some(&body))?);
@@ -155,6 +179,12 @@ fn status() -> Result<()> {
                 th["doc"].as_str().unwrap_or(""),
                 msgs.join(" | ")
             );
+        }
+    }
+    if let Some(q) = t["undelivered"].as_object().filter(|q| !q.is_empty()) {
+        for (doc, prompts) in q {
+            let n = prompts.as_array().map(|a| a.len()).unwrap_or(0);
+            println!("{n} prompt(s) for {doc} waiting for its session (retried every 30 s)");
         }
     }
     Ok(())
@@ -338,6 +368,7 @@ async fn run() -> Result<()> {
     trace::init(&dir);
     let hub = Hub::load(&dir)?;
     let port = port();
+    hub.resume_forwards();
     tokio::spawn(hub.clone().retry_undelivered());
     tokio::spawn(hub.clone().flush_loop());
     {
@@ -419,6 +450,7 @@ fn main() -> Result<()> {
         "stop" => stop(),
         "open" => push(true, rest),
         "push" => push(false, rest),
+        "lint" => lint_cmd(rest),
         "reply" => {
             let (n, text) = (rest.first().context(USAGE)?, rest.get(1).context(USAGE)?);
             ensure()?;

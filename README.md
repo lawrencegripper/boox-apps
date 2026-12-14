@@ -4,8 +4,6 @@ Review Claude Code's documents on a Boox e-ink tablet with a pen and your voice.
 
 A Claude Code session opens a markdown doc on the tablet. You write in the margin or hold to record a voice note on a passage. Each comment is delivered back into that session as a prompt; Claude's reply appears as a card next to the passage. Tap **Update document** and Claude edits the source, pushes a new version, and the tablet redlines what changed.
 
-<!-- TODO: screenshots: library, a page with margin ink and reply cards, a redlined update -->
-
 ```
 tablet (Android app) ──USB or iroh──▶ hub (reader serve) ──▶ Claude Code session
                      ◀── reply / push ──                   ◀── reader reply / push
@@ -24,9 +22,9 @@ tablet (Android app) ──USB or iroh──▶ hub (reader serve) ──▶ Cla
 
 | For | Needs |
 |---|---|
-| Tablet | A Boox device supported by the Onyx pen SDK (developed on a Note Air 6C), Android 9 or later, USB debugging on |
+| Tablet | A Boox device supported by the Onyx pen SDK, Android 9 or later, USB debugging on |
 | Hub | macOS (Linux untested), Rust 1.85 or later, `adb`, `ffmpeg`, `rsvg-convert` (librsvg) for SVG images |
-| Voice transcription | Handy at `/Applications/Handy.app` (macOS), or any command set in `READER_TRANSCRIBE` (see below); without one, voice notes arrive as "(transcription failed)" |
+| Voice transcription | Handy at `/Applications/Handy.app` (macOS), or any command set as `transcribe` (see below); without one, voice notes arrive as "(transcription failed)" |
 | Delivery into Claude | any command set as `deliver` in `~/.config/reader/config.toml` (tmux and Rex examples below); without one, comments queue in the hub |
 | Android build | JDK 17, Android SDK platform 35, build-tools 35.0.0, NDK 27.2.12479018, `cargo-ndk` and the `aarch64-linux-android` Rust target (Gradle comes from the wrapper) |
 

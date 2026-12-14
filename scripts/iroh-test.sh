@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # iroh path: unpaired peers dropped, paired 200, owner-only paths 403 over iroh, revoke. Usage: scripts/iroh-test.sh [reader-binary]
 set -u
-unset HERDR_ENV HERDR_PANE_ID TMUX_PANE REX_BLOCK
+unset TMUX_PANE REX_BLOCK
 export READER_PANE=test-fake READER_DELIVER=false
 B="${1:-$(cd "$(dirname "$0")/.." && pwd)/skill/bin/reader}"
 export READER_STATE=$(mktemp -d) READER_PORT=8788 READER_NO_ADB=1

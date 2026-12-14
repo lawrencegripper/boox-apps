@@ -7,7 +7,7 @@ U=http://127.0.0.1:8788
 mkdir -p "$READER_STATE/2026-12-14-demo"; DOC="$READER_STATE/2026-12-14-demo/Notes File.md"
 printf '# Demo doc\n\nHello world.\n' > "$DOC"
 # delivery goes to a fake command; the agent check passes only once $READER_STATE/agent-ok exists
-unset HERDR_ENV HERDR_PANE_ID TMUX_PANE REX_BLOCK
+unset TMUX_PANE REX_BLOCK
 export READER_PANE=test-pane
 printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$1" "$2" >> "%s/delivered.log"\n' "$READER_STATE" > "$READER_STATE/deliver.sh"
 printf '#!/bin/sh\ntest -f "%s/agent-ok"\n' "$READER_STATE" > "$READER_STATE/check.sh"

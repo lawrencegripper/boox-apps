@@ -27,7 +27,7 @@ tablet (Android app) ──USB or iroh──▶ hub (reader serve) ──▶ Cla
 | Tablet | A Boox device supported by the Onyx pen SDK (developed on a Note Air 6C), Android 9 or later, USB debugging on |
 | Hub | macOS (Linux untested), Rust 1.85 or later, `adb`, `ffmpeg`, `rsvg-convert` (librsvg) for SVG images |
 | Voice transcription | Handy at `/Applications/Handy.app` (macOS), or any command set in `READER_TRANSCRIBE` (see below); without one, voice notes arrive as "(transcription failed)" |
-| Delivery into Claude | herdr by default, or any command set in `READER_DELIVER` (tmux example below); without one, comments queue in the hub |
+| Delivery into Claude | any command set as `deliver` in `~/.config/reader/config.toml` (tmux and Rex examples below); without one, comments queue in the hub |
 | Android build | JDK 17, Android SDK platform 35, build-tools 35.0.0, NDK 27.2.12479018, `cargo-ndk` and the `aarch64-linux-android` Rust target (Gradle comes from the wrapper) |
 
 ## Build
@@ -65,33 +65,34 @@ make install                         # builds there, copies the APK back, instal
 
 ## Delivery and transcription
 
-The hub runs these commands; set them in the environment of the shell that starts it (`reader serve`, or any `reader open`). Each value is a command plus fixed arguments, split on spaces with `'` and `"` quoting and a leading `~/` expanded. The hub appends its own arguments.
+The hub runs these commands, read from `~/.config/reader/config.toml` when it starts (an environment variable of the same name in caps, e.g. `READER_DELIVER`, overrides a key). Each value is a command plus fixed arguments, split on spaces with `'` and `"` quoting and a leading `~/` expanded. The hub appends its own arguments.
 
-| Variable | Hub appends | Contract |
+| Key | Hub appends | Contract |
 |---|---|---|
-| `READER_DELIVER` | pane id, prompt text | Types the prompt into the Claude Code session in that pane. Default: `herdr agent prompt`. |
-| `READER_DELIVER_CHECK` | pane id | Exit 0 if the pane is running Claude Code (if it prints JSON, it must name a `claude` agent). Prompts stay queued while it fails, so nothing is pasted into a plain shell. Default: `herdr agent get` with `READER_DELIVER` unset; no check when `READER_DELIVER` is set without it. |
-| `READER_TRANSCRIBE` | path to a 16 kHz mono WAV | Prints the transcript on stdout. Default: Handy, if installed. |
-| `READER_PANE` | | Pane id recorded by `reader open`/`push`. Otherwise the first of `HERDR_PANE_ID`, `TMUX_PANE`, `REX_BLOCK`. |
+| `deliver` | pane id, prompt text | Types the prompt into the Claude Code session in that pane. Without it, comments stay queued in the hub. |
+| `deliver_check` | pane id | Exit 0 if the pane is running Claude Code (if it prints JSON, it must name a `claude` agent). Prompts stay queued while it fails, so nothing is pasted into a plain shell. No check when unset. |
+| `transcribe` | path to a 16 kHz mono WAV | Prints the transcript on stdout. Default: Handy, if installed. |
+
+`reader open`/`push` record the pane they run in: `READER_PANE` if set, otherwise `REX_BLOCK` or `TMUX_PANE`.
 
 tmux, with a check that the pane's foreground process is Claude Code:
 
-```sh
-export READER_DELIVER="sh -c 'tmux send-keys -t \"\$0\" -l \"\$1\" && tmux send-keys -t \"\$0\" Enter'"
-export READER_DELIVER_CHECK="sh -c 'tmux display -p -t \"\$0\" \"#{pane_current_command}\" | grep -qi claude'"
+```toml
+deliver = "sh -c 'tmux send-keys -t \"$0\" -l \"$1\" && tmux send-keys -t \"$0\" Enter'"
+deliver_check = "sh -c 'tmux display -p -t \"$0\" \"#{pane_current_command}\" | grep -qi claude'"
 ```
 
-A terminal with its own agent plugin that follows herdr's `agent get` / `agent prompt` interface, such as Rex:
+A terminal with an agent plugin that has `agent get` / `agent prompt` commands, such as Rex:
 
-```sh
-export READER_DELIVER="~/.config/rex/rex-plugin.sh agent prompt"
-export READER_DELIVER_CHECK="~/.config/rex/rex-plugin.sh agent get"
+```toml
+deliver = "~/.config/rex/rex-plugin.sh agent prompt"
+deliver_check = "~/.config/rex/rex-plugin.sh agent get"
 ```
 
 whisper.cpp instead of Handy:
 
-```sh
-export READER_TRANSCRIBE="whisper-cli -m ~/models/ggml-base.en.bin -nt -np -f"
+```toml
+transcribe = "whisper-cli -m ~/models/ggml-base.en.bin -nt -np -f"
 ```
 
 ## Pair the tablet

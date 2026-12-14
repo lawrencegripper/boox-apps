@@ -16,9 +16,20 @@ use tracing::{info_span, Instrument, Span};
 
 pub const HANDY: &str = "/Applications/Handy.app/Contents/MacOS/handy";
 
-/// Splits a command template from the environment into argv, honouring quotes and a leading `~/`.
-pub fn cmd_from_env(name: &str) -> Option<Vec<String>> {
-    let raw = std::env::var(name).ok().filter(|s| !s.trim().is_empty())?;
+/// `key = "value"` lines from ~/.config/reader/config.toml; flat keys only.
+fn config_value(key: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let text = std::fs::read_to_string(Path::new(&home).join(".config/reader/config.toml")).ok()?;
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        (k.trim() == key).then(|| v.trim().trim_matches('"').replace("\\\"", "\""))
+    })
+}
+
+/// A command template from the environment (`env`) or the config file (`key`), split into argv,
+/// honouring quotes and a leading `~/`.
+pub fn cmd_setting(env: &str, key: &str) -> Option<Vec<String>> {
+    let raw = std::env::var(env).ok().filter(|s| !s.trim().is_empty()).or_else(|| config_value(key)).filter(|s| !s.trim().is_empty())?;
     let mut out = vec![];
     let mut cur = String::new();
     let (mut quote, mut any) = (None::<char>, false);
@@ -328,9 +339,9 @@ impl Hub {
             token: Mutex::new(token),
             devices: Mutex::new(devices),
             live: Mutex::new(HashMap::new()),
-            deliver_cmd: cmd_from_env("READER_DELIVER"),
-            deliver_check: cmd_from_env("READER_DELIVER_CHECK"),
-            transcribe_cmd: cmd_from_env("READER_TRANSCRIBE"),
+            deliver_cmd: cmd_setting("READER_DELIVER", "deliver"),
+            deliver_check: cmd_setting("READER_DELIVER_CHECK", "deliver_check"),
+            transcribe_cmd: cmd_setting("READER_TRANSCRIBE", "transcribe"),
             dirty: Notify::new(),
             key,
         }))
@@ -403,10 +414,9 @@ impl Hub {
     /// A pane whose Claude session has exited is a plain shell; pasting a prompt there would run it.
     /// Exit 0 means an agent, unless stdout is JSON, which then must name a claude agent.
     async fn pane_is_agent(&self, pane: &str) -> bool {
-        let argv = match (&self.deliver_check, &self.deliver_cmd) {
-            (Some(c), _) => c.clone(),
-            (None, Some(_)) => return true,
-            (None, None) => vec!["herdr".into(), "agent".into(), "get".into()],
+        let argv = match &self.deliver_check {
+            Some(c) => c.clone(),
+            None => return self.deliver_cmd.is_some(),
         };
         let mut cmd = command(&argv);
         cmd.arg(pane);
@@ -424,7 +434,10 @@ impl Hub {
             log(&m);
             return false;
         }
-        let argv = self.deliver_cmd.clone().unwrap_or_else(|| vec!["herdr".into(), "agent".into(), "prompt".into()]);
+        let Some(argv) = self.deliver_cmd.clone() else {
+            log("no deliver command: set deliver in ~/.config/reader/config.toml (or READER_DELIVER)");
+            return false;
+        };
         let mut cmd = command(&argv);
         cmd.arg(&pane).arg(text);
         match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {

@@ -32,7 +32,7 @@ fn port() -> u16 {
 
 /// The terminal pane that owns docs pushed from here, which READER_DELIVER later receives as its first argument.
 fn pane() -> String {
-    ["READER_PANE", "HERDR_PANE_ID", "TMUX_PANE", "REX_BLOCK"]
+    ["READER_PANE", "REX_BLOCK", "TMUX_PANE"]
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
         .unwrap_or_default()

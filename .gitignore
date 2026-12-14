@@ -1,0 +1,28 @@
+# Gradle / Android
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+
+# Native tunnel library, built by `make tunnel`
+android/app/src/main/jniLibs/
+
+# Signing keys stay local; back them up separately
+*.keystore
+*.jks
+
+# Rust
+target/
+skill/bin/
+
+# Local build and device artefacts
+out/
+.build-host
+*.log
+.DS_Store

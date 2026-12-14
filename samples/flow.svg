@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="250" font-family="Helvetica" font-size="20">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5F6670"/></marker></defs>
+  <rect width="960" height="250" fill="white"/>
+  <g stroke-width="3">
+    <rect x="10" y="70" width="190" height="90" rx="14" fill="#E8F0FB" stroke="#1F5FBF"/>
+    <rect x="260" y="70" width="190" height="90" rx="14" fill="#E8F0FB" stroke="#1F5FBF"/>
+    <rect x="510" y="70" width="190" height="90" rx="14" fill="#FDEBDF" stroke="#E05A00"/>
+    <rect x="760" y="70" width="190" height="90" rx="14" fill="#E3F3E6" stroke="#2B8A3E"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="105" y="110">Pen or voice</text><text x="105" y="138">on the tablet</text>
+    <text x="355" y="110">Outbox</text><text x="355" y="138" fill="#5F6670">offline safe</text>
+    <text x="605" y="122">Hub on your computer</text>
+    <text x="855" y="122">Claude session</text>
+  </g>
+  <g stroke="#5F6670" stroke-width="3" marker-end="url(#a)">
+    <line x1="200" y1="115" x2="256" y2="115"/>
+    <line x1="450" y1="115" x2="506" y2="115"/>
+    <line x1="700" y1="105" x2="756" y2="105"/>
+    <path d="M760 145 C730 210 730 210 704 150" fill="none" stroke-dasharray="10 6"/>
+  </g>
+  <g fill="#5F6670" font-size="17" text-anchor="middle">
+    <text x="478" y="60">iroh</text><text x="730" y="60">[Reader] #N</text><text x="730" y="235">reply / push</text>
+  </g>
+</svg>

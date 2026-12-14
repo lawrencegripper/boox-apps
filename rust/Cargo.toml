@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["reader-core", "reader-android", "reader"]
+
+[profile.release]
+strip = true

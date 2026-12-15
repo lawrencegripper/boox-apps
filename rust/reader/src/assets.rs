@@ -39,14 +39,29 @@ fn encode(path: &Path) -> Result<String> {
         "svg" => ("image/png", rasterise(path)?),
         _ => anyhow::bail!("unsupported image type .{ext} (png, jpg, webp, gif, svg)"),
     };
-    anyhow::ensure!(bytes.len() <= MAX_IMAGE, "image is {} KB, keep images under {} KB", bytes.len() / 1024, MAX_IMAGE / 1024);
-    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    anyhow::ensure!(
+        bytes.len() <= MAX_IMAGE,
+        "image is {} KB, keep images under {} KB",
+        bytes.len() / 1024,
+        MAX_IMAGE / 1024
+    );
+    Ok(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 // 1600 px wide covers the full text column at the tablet's 300 dpi
 fn rasterise(svg: &Path) -> Result<Vec<u8>> {
-    let out = Command::new("rsvg-convert").args(["-w", "1600", "--background-color", "white"]).arg(svg).output()
+    let out = Command::new("rsvg-convert")
+        .args(["-w", "1600", "--background-color", "white"])
+        .arg(svg)
+        .output()
         .map_err(|e| anyhow::anyhow!("rsvg-convert not available ({e})"))?;
-    anyhow::ensure!(out.status.success(), "rsvg-convert failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    anyhow::ensure!(
+        out.status.success(),
+        "rsvg-convert failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     Ok(out.stdout)
 }

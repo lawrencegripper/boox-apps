@@ -4,19 +4,19 @@ mod lint;
 mod trace;
 mod tracecli;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::body::Bytes;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
-use hub::{finish_request, log, request_span, Hub, Req, Via};
-use tracing::Instrument;
-use serde_json::{json, Value};
+use hub::{Hub, Req, Via, finish_request, log, request_span};
+use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument;
 
 const USAGE: &str = "reader serve | stop | open <doc.md> [--force] | push <doc.md> [--thread N] [--force] | lint <doc.md> | reply <N> \"text\" | settle <doc> | unsettle <doc> | delete <doc> | status | trace [trace_id|#N|doc] [--all] | logs [-f] [--since 10m] [--grep text] | pair | devices | revoke <name|id> | id";
 const APP_DIR: &str = "/sdcard/Android/data/xyz.gripdev.reader/files";
@@ -41,7 +41,9 @@ fn pane() -> String {
 
 /// The tablet's token, pushed to it by `reader pair`. The CLI itself authenticates by owning the socket.
 fn token() -> String {
-    std::fs::read_to_string(state_dir().join("token")).map(|s| s.trim().to_string()).unwrap_or_default()
+    std::fs::read_to_string(state_dir().join("token"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 fn socket_path() -> PathBuf {
@@ -62,7 +64,11 @@ fn api(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
     s.read_to_end(&mut raw)?;
     let text = String::from_utf8_lossy(&raw);
     let (head, body) = text.split_once("\r\n\r\n").context("bad http response")?;
-    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).context("bad status line")?;
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .context("bad status line")?;
     Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
 }
 
@@ -153,7 +159,11 @@ fn status() -> Result<()> {
         println!(
             "{}{}  v{}  {} threads ({} open)  {}",
             d["id"].as_str().unwrap_or(""),
-            if d["settled"].as_bool().unwrap_or(false) { " [settled]" } else { "" },
+            if d["settled"].as_bool().unwrap_or(false) {
+                " [settled]"
+            } else {
+                ""
+            },
             d["version"],
             d["threads"],
             d["open_threads"],
@@ -170,7 +180,19 @@ fn status() -> Result<()> {
                 .cloned()
                 .unwrap_or_default()
                 .iter()
-                .map(|m| format!("{}: {}", m["author"].as_str().unwrap_or(""), m["text"].as_str().or(m["kind"].as_str()).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")))
+                .map(|m| {
+                    format!(
+                        "{}: {}",
+                        m["author"].as_str().unwrap_or(""),
+                        m["text"]
+                            .as_str()
+                            .or(m["kind"].as_str())
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )
+                })
                 .collect();
             println!(
                 "#{}  [{}]  {}: {}",
@@ -261,8 +283,15 @@ fn devices() -> Result<()> {
     }
     for d in list {
         let id = d["id"].as_str().unwrap_or("");
-        let fp = reader_core::parse_id(id).map(|i| reader_core::fingerprint(&i)).unwrap_or_else(|_| "?".into());
-        println!("{}  {}  last seen {}", d["name"].as_str().unwrap_or(""), fp, ago(d["last_seen"].as_i64().unwrap_or(0)));
+        let fp = reader_core::parse_id(id)
+            .map(|i| reader_core::fingerprint(&i))
+            .unwrap_or_else(|_| "?".into());
+        println!(
+            "{}  {}  last seen {}",
+            d["name"].as_str().unwrap_or(""),
+            fp,
+            ago(d["last_seen"].as_i64().unwrap_or(0))
+        );
     }
     Ok(())
 }
@@ -279,7 +308,10 @@ fn stop() -> Result<()> {
 
 /// Test client: talk to a hub over iroh as the key in <keyfile>.
 async fn debug_call(args: &[String]) -> Result<()> {
-    let key_path = PathBuf::from(args.first().context("debug-call <keyfile> --id | <keyfile> <hub-id> <METHOD> <path> [body] [--token T]")?);
+    let key_path = PathBuf::from(
+        args.first()
+            .context("debug-call <keyfile> --id | <keyfile> <hub-id> <METHOD> <path> [body] [--token T]")?,
+    );
     let key = reader_core::load_or_create_key(&key_path)?;
     if args.get(1).map(String::as_str) == Some("--id") {
         println!("{}", key.public());
@@ -319,7 +351,18 @@ async fn debug_call(args: &[String]) -> Result<()> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let conn = conn.with_context(|| last.unwrap_or_default())?;
-    match reader_core::call(&conn, &reader_core::Request { method, path, token: tok, body, traceparent: None }).await {
+    match reader_core::call(
+        &conn,
+        &reader_core::Request {
+            method,
+            path,
+            token: tok,
+            body,
+            traceparent: None,
+        },
+    )
+    .await
+    {
         Ok(r) => println!("{} {}", r.status, r.body),
         Err(e) => println!("ERR {e}"),
     }
@@ -341,9 +384,24 @@ async fn http_fallback(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let target = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| uri.path().to_string());
-    let ctype = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_string();
-    let token = headers.get("x-reader-token").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let target = uri
+        .path_and_query()
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|| uri.path().to_string());
+    let ctype = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let token = headers
+        .get("x-reader-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     let hv = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let transport = if via == Via::Socket { "local" } else { "usb" };
     let span = request_span(method.as_str(), &target, transport, &hv("traceparent"), "");
@@ -360,7 +418,11 @@ async fn http_fallback(
         .instrument(span.clone())
         .await;
     finish_request(&span, code, &v);
-    (StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), [("content-type", "application/json")], v.to_string())
+    (
+        StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        [("content-type", "application/json")],
+        v.to_string(),
+    )
 }
 
 async fn run() -> Result<()> {
@@ -374,8 +436,10 @@ async fn run() -> Result<()> {
     {
         let hub = hub.clone();
         tokio::spawn(async move {
-            use tokio::signal::unix::{signal, SignalKind};
-            let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else { return };
+            use tokio::signal::unix::{SignalKind, signal};
+            let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
+                return;
+            };
             tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
             hub.flush();
             std::process::exit(0);
@@ -385,7 +449,11 @@ async fn run() -> Result<()> {
         tokio::spawn(Hub::keep_adb_reverse(port));
     }
     let ep = reader_core::bind(hub.secret_key(), true).await?;
-    log(&format!("reader hub on 127.0.0.1:{port}, iroh {}, state {}", ep.id(), dir.display()));
+    log(&format!(
+        "reader hub on 127.0.0.1:{port}, iroh {}, state {}",
+        ep.id(),
+        dir.display()
+    ));
     {
         let ep = ep.clone();
         let dir = dir.clone();
@@ -393,7 +461,10 @@ async fn run() -> Result<()> {
             // clients dial with the relay URL so they don't depend on DNS address lookup
             ep.online().await;
             let relay = ep.addr().relay_urls().next().map(|r| r.to_string());
-            let _ = std::fs::write(dir.join("hub-addr.json"), json!({"id": ep.id().to_string(), "relay": relay}).to_string());
+            let _ = std::fs::write(
+                dir.join("hub-addr.json"),
+                json!({"id": ep.id().to_string(), "relay": relay}).to_string(),
+            );
             log(&format!("iroh online, relay {}", relay.unwrap_or_default()));
         });
     }
@@ -417,7 +488,12 @@ async fn run() -> Result<()> {
             });
         }
     });
-    let router = |via| axum::Router::new().fallback(http_fallback).layer(DefaultBodyLimit::max(16 * 1024 * 1024)).with_state(Ctx { hub: hub.clone(), via });
+    let router = |via| {
+        axum::Router::new()
+            .fallback(http_fallback)
+            .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+            .with_state(Ctx { hub: hub.clone(), via })
+    };
     let sock = dir.join("hub.sock");
     let _ = std::fs::remove_file(&sock);
     let unix = tokio::net::UnixListener::bind(&sock)?;
@@ -444,7 +520,11 @@ fn main() -> Result<()> {
         "run" => tokio::runtime::Runtime::new()?.block_on(run()),
         "serve" => {
             ensure()?;
-            println!("hub up on http://127.0.0.1:{} (log {})", port(), state_dir().join("hub.log").display());
+            println!(
+                "hub up on http://127.0.0.1:{} (log {})",
+                port(),
+                state_dir().join("hub.log").display()
+            );
             Ok(())
         }
         "stop" => stop(),
@@ -480,7 +560,10 @@ fn main() -> Result<()> {
             let r = rest.first().context(USAGE)?;
             ensure()?;
             let v = api_ok("POST", "/devices/revoke", Some(&json!({"ref": r})))?;
-            println!("revoked {} and rotated the token; re-pair other devices with reader pair", v["removed"].as_str().unwrap_or(r));
+            println!(
+                "revoked {} and rotated the token; re-pair other devices with reader pair",
+                v["removed"].as_str().unwrap_or(r)
+            );
             Ok(())
         }
         "id" => {

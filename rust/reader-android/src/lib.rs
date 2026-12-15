@@ -16,7 +16,13 @@ static EP: Mutex<Option<Endpoint>> = Mutex::new(None);
 static CONN: tokio::sync::Mutex<Option<(EndpointId, Connection)>> = tokio::sync::Mutex::const_new(None);
 
 fn rt() -> &'static Runtime {
-    RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime"))
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    })
 }
 
 fn start(key_path: &str) -> Result<String> {
@@ -32,10 +38,11 @@ fn start(key_path: &str) -> Result<String> {
 
 async fn connection(hub: EndpointId, relay: Option<RelayUrl>) -> Result<Connection> {
     let mut cached = CONN.lock().await;
-    if let Some((id, conn)) = cached.as_ref() {
-        if *id == hub && conn.close_reason().is_none() {
-            return Ok(conn.clone());
-        }
+    if let Some((id, conn)) = cached.as_ref()
+        && *id == hub
+        && conn.close_reason().is_none()
+    {
+        return Ok(conn.clone());
     }
     let ep = EP.lock().unwrap().clone().context("tunnel not started")?;
     // dialing by id alone sometimes finds no address; the hub's home relay always works as a starting point
@@ -133,7 +140,9 @@ pub extern "system" fn Java_xyz_gripdev_reader_Tunnel_verifyHub(
     let hub = jstr(&mut env, &hub);
     let nonce = jstr(&mut env, &nonce);
     let sig = jstr(&mut env, &sig);
-    let ok = reader_core::parse_id(&hub).map(|id| reader_core::verify_hello(&id, &nonce, &sig)).unwrap_or(false);
+    let ok = reader_core::parse_id(&hub)
+        .map(|id| reader_core::verify_hello(&id, &nonce, &sig))
+        .unwrap_or(false);
     ok as jni::sys::jboolean
 }
 

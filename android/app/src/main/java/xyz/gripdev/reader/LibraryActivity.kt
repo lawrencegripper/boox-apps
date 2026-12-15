@@ -31,7 +31,7 @@ class LibraryActivity : Activity() {
         super.onCreate(savedInstanceState)
         val p = (20 * d).toInt()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(p, p, p, p / 2) }
-        root.addView(text("Reader", 30f, bold = true).apply { setPadding(0, 0, 0, p / 2) })
+        root.addView(text("gripdev reader", 30f, bold = true).apply { setPadding(0, 0, 0, p / 2) })
         scroll = ScrollView(this)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list)

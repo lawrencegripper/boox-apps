@@ -24,6 +24,22 @@ The tablet is a Boox Note Air 6C: 10.3" colour e-ink (Kaleido 3), 1860 x 2480 at
 | Architecture, flows | SVG or PNG image next to the doc | shipped by `reader push`, scaled to the column |
 | Quick flow, call path | fenced code block | under 80 columns stays at full size; under 120 stays readable; longer lines wrap and break the drawing |
 | Why, causation, decisions | prose | two or three sentences per point |
+| Full query, long code, raw output, appendix detail | `<details>` fold | collapsed to one tappable row; the reader opens it if they want it |
+
+A fold is GitHub's markup, each tag on its own line with a blank line before the content:
+
+````
+<details>
+<summary>Full BigQuery query</summary>
+
+```sql
+SELECT ...
+```
+
+</details>
+````
+
+The summary says what is inside, so the collapsed row is useful on its own; put the takeaway in the text above, not inside. `<details open>` starts expanded. Anything renders inside a fold, including tables, charts and nested folds.
 
 ## Charts
 

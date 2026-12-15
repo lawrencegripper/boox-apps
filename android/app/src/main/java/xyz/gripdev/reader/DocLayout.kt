@@ -14,8 +14,10 @@ import android.text.TextPaint
 import android.util.Base64
 import android.text.style.MetricAffectingSpan
 
-enum class Kind { H1, H2, PARA, BULLET, CODE, TABLE, IMAGE, CHART }
+enum class Kind { H1, H2, PARA, BULLET, CODE, TABLE, IMAGE, CHART, DETAILS }
 
+private const val FIELD = "\u0000"
+private val SUMMARY = Regex("""<summary>(.*?)</summary>""", RegexOption.DOT_MATCHES_ALL)
 private val IMAGE_LINE = Regex("""^!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)\s*$""")
 
 val RED = Color.rgb(0xC6, 0x28, 0x28)
@@ -26,6 +28,8 @@ class MonoSpan : MetricAffectingSpan() {
     override fun updateMeasureState(tp: TextPaint) = apply(tp)
 }
 
+enum class NotesMode { AUTO, ON, OFF }
+
 enum class Change { NONE, CHANGED, INSERTED, DELETED }
 
 private data class Entry(val kind: Kind, val text: String, val styled: CharSequence? = null, val change: Change = Change.NONE)
@@ -33,13 +37,30 @@ private data class Entry(val kind: Kind, val text: String, val styled: CharSeque
 class Block(val id: Int, val kind: Kind, val text: String, val height: Int, val change: Change = Change.NONE, val paint: (Canvas) -> Unit) {
     var page = 0
     var top = 0f
+    var depth = 0
+    var group: String? = null
+    var folds: List<String> = emptyList()
+    var open = false
     val bottom get() = top + height
 }
 
-class DocLayout(md: String, val width: Int, val height: Int, density: Float, prevMd: String? = null, val tag: String? = null, val notes: Boolean = true) {
+class DocLayout(
+    md: String, val width: Int, val height: Int, density: Float, prevMd: String? = null, val tag: String? = null,
+    val mode: NotesMode = NotesMode.AUTO, private val flipped: Set<String> = emptySet(), commentQuotes: List<String> = emptyList(),
+) {
     val left = width * 0.06f
-    val textWidth = (width * if (notes) 0.62f else 0.88f).toInt()
-    val marginX = if (notes) width * 0.71f else width.toFloat()
+    private val narrowW = (width * 0.62f).toInt()
+    private val wideW = (width * 0.88f).toInt()
+    // the width blocks are being built at; draw closures capture their own copy
+    private var textWidth = narrowW
+    private val narrowPages = HashSet<Int>()
+    private val decoded = HashMap<String, android.graphics.Bitmap?>()
+    val quotesKey = commentQuotes.hashCode()
+
+    fun notesOn(page: Int) = page in narrowPages
+    fun textWidthOf(page: Int) = if (notesOn(page)) narrowW else wideW
+    fun marginXOf(page: Int) = if (notesOn(page)) width * 0.71f else width.toFloat()
+    fun pageSig(page: Int) = (if (notesOn(page)) "n" else "w") + blocks.filter { it.page == page }.joinToString(",") { "${it.id}@${it.top.toInt()}" }
     private val topY = height * 0.04f
     private val bottomY = height * 0.95f
 
@@ -58,6 +79,9 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
     private val footer = TextPaint(body).apply { textSize = 13 * density }
     private val bar = Paint().apply { color = RED }
     private val tagPaint = TextPaint(body).apply { textSize = 13 * density; typeface = ReaderPrefs.boldFace }
+    private val foldHead = TextPaint(body).apply { typeface = ReaderPrefs.boldFace }
+    private val foldMeta = TextPaint(body).apply { textSize = bodySp * 0.8f * density }
+    private val foldBox = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.GRID; style = Paint.Style.STROKE; strokeWidth = 3f }
 
     val blocks: List<Block>
     val pageCount: Int
@@ -67,25 +91,105 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
         val parsed = parse(md)
         title = parsed.firstOrNull { it.first == Kind.H1 }?.second ?: "Untitled"
         val entries = if (prevMd != null) redline(parse(prevMd), parsed) else parsed.map { Entry(it.first, it.second) }
-        blocks = entries.mapIndexed { i, e ->
-            when (e.kind) {
-                Kind.TABLE -> tableBlock(i, e.text, e.change)
-                Kind.IMAGE -> imageBlock(i, e.text, e.change)
-                Kind.CHART -> Chart(e.text, textWidth, body.textSize).let { ch -> Block(i, Kind.CHART, ch.label, ch.height, e.change) { c -> ch.draw(c) } }
-                else -> layoutFor(e.kind, e.text, e.styled).let { l -> Block(i, e.kind, e.text, l.height, e.change) { c -> l.draw(c) } }
-            }
-        }
+        textWidth = narrowW
+        val narrow = if (mode != NotesMode.OFF) expand(entries) else emptyList()
+        textWidth = wideW
+        val wide = if (mode != NotesMode.ON) expand(entries) else emptyList()
+        val ref = narrow.ifEmpty { wide }
+        val commented = commentQuotes.mapNotNull { matchIn(ref, it)?.id }.toSet()
+        val out = ArrayList<Block>()
+        var i = 0
         var page = 0
+        // AUTO: a page is laid out narrow, with the margin, only when a commented block lands on it
+        while (i < ref.size) {
+            val end = when (mode) {
+                NotesMode.ON -> place(narrow, i, page).also { narrowPages += page; out += narrow.subList(i, it) }
+                NotesMode.OFF -> place(wide, i, page).also { out += wide.subList(i, it) }
+                NotesMode.AUTO -> {
+                    val we = place(wide, i, page)
+                    val firstC = (i until we).firstOrNull { wide[it].id in commented }
+                    if (firstC == null) we.also { out += wide.subList(i, it) }
+                    else {
+                        val ne = place(narrow, i, page)
+                        if ((i until ne).any { narrow[it].id in commented }) ne.also { narrowPages += page; out += narrow.subList(i, it) }
+                        else place(wide, i, page, stopBefore = firstC).also { out += wide.subList(i, it) }
+                    }
+                }
+            }
+            i = end
+            page++
+        }
+        blocks = out
+        pageCount = maxOf(page, 1)
+    }
+
+    private fun place(list: List<Block>, from: Int, page: Int, stopBefore: Int = Int.MAX_VALUE): Int {
         var y = topY
-        for (b in blocks) {
-            val gap = when (b.kind) { Kind.H1, Kind.H2 -> body.textSize * 1.3f; Kind.BULLET -> body.textSize * 0.25f; else -> body.textSize * 0.7f }
-            if (y > topY && y + gap + b.height > bottomY) { page++; y = topY }
+        var i = from
+        while (i < list.size && i < stopBefore) {
+            val b = list[i]
+            val leaving = if (i > from) (list[i - 1].folds.size - b.folds.size) else 0
+            val gap = when (b.kind) { Kind.H1, Kind.H2 -> body.textSize * 1.3f; Kind.BULLET -> body.textSize * 0.25f; else -> body.textSize * 0.7f } + maxOf(leaving, 0) * pad * 2.5f
+            val keep = if (b.open) minOf(list.getOrNull(i + 1)?.height?.toFloat() ?: 0f, body.textSize * 3) else 0f
+            if (y > topY && y + gap + b.height + keep > bottomY) break
             b.page = page
             b.top = if (y == topY) y else y + gap
             y = b.bottom
+            i++
         }
-        pageCount = page + 1
+        return i
     }
+
+    private fun build(id: Int, e: Entry): Block = when (e.kind) {
+        Kind.TABLE -> tableBlock(id, e.text, e.change)
+        Kind.IMAGE -> imageBlock(id, e.text, e.change)
+        Kind.CHART -> Chart(e.text, textWidth, body.textSize).let { ch -> Block(id, Kind.CHART, ch.label, ch.height, e.change) { c -> ch.draw(c) } }
+        else -> layoutFor(e.kind, e.text, e.styled).let { l -> Block(id, e.kind, e.text, l.height, e.change) { c -> l.draw(c) } }
+    }
+
+    // ids number the fully expanded doc so comment anchors don't move when a fold opens
+    private fun expand(entries: List<Entry>): List<Block> {
+        val out = mutableListOf<Block>()
+        val seen = HashMap<String, Int>()
+        var nextId = 0
+        fun size(list: List<Pair<Kind, String>>): Int = list.sumOf { (k, t) -> 1 + if (k == Kind.DETAILS) size(parse(t.split(FIELD)[1])) else 0 }
+        fun walk(list: List<Entry>, depth: Int, folds: List<String>) {
+            for (e in list) {
+                if (e.kind != Kind.DETAILS) { out += build(nextId++, e).also { it.depth = depth; it.folds = folds }; continue }
+                val (summary, inner, dflt) = e.text.split(FIELD)
+                val n = seen.merge(summary, 1, Int::plus)!!
+                val key = if (n == 1) summary else "$summary#$n"
+                val open = (dflt == "1") xor (key in flipped)
+                val parsed = parse(inner)
+                out += foldBlock(nextId++, summary, inner, open, depth, e.change).also { it.depth = depth; it.group = key; it.open = open; it.folds = folds }
+                if (open) walk(parsed.map { Entry(it.first, it.second, null, e.change) }, depth + 1, folds + key) else nextId += size(parsed)
+            }
+        }
+        walk(entries, 0, emptyList())
+        return out
+    }
+
+    private fun foldX(depth: Int) = pad * (2.5f - 1.2f * depth)
+
+    private fun foldBlock(id: Int, summary: String, inner: String, open: Boolean, depth: Int, change: Change): Block {
+        val lines = inner.lines().count { it.isNotBlank() && !it.trimStart().startsWith("```") }
+        val meta = if (open) "tap to hide" else "$lines lines · tap to open"
+        val metaW = foldMeta.measureText(meta)
+        val label = inline((if (open) "▾  " else "▸  ") + summary)
+        val l = StaticLayout.Builder.obtain(label, 0, label.length, foldHead, (textWidth - metaW - pad * 6).toInt().coerceAtLeast(10))
+            .setIncludePad(false).setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).build()
+        val h = l.height + pad * 3
+        val tw = textWidth
+        val x0 = -foldX(depth); val x1 = tw + foldX(depth)
+        return Block(id, Kind.DETAILS, "$summary: ${plain(inner).replace(Regex("\\s+"), " ").trim()}", h.toInt(), change) { c ->
+            if (open) c.drawLine(x0, h, x1, h, foldBox) else c.drawRoundRect(RectF(x0, 0f, x1, h), pad, pad, foldBox)
+            c.save(); c.translate(pad * 2, pad * 1.5f); l.draw(c); c.restore()
+            c.drawText(meta, tw - metaW - pad * 2, pad * 1.5f + foldHead.textSize * 0.95f, foldMeta)
+        }
+    }
+
+    fun foldAt(page: Int, x: Float, y: Float): Block? =
+        blocks.firstOrNull { it.kind == Kind.DETAILS && it.page == page && y in it.top..it.bottom.toFloat() && x in left..left + textWidthOf(page) }
 
     private fun layoutFor(k: Kind, t: String, styled: CharSequence? = null): StaticLayout {
         val paint = when (k) { Kind.H1 -> h1; Kind.H2 -> h2; Kind.CODE -> fitCode(t); else -> body }
@@ -112,25 +216,26 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
         val m = IMAGE_LINE.find(line.trim())
         val alt = m?.groupValues?.get(1).orEmpty()
         val url = m?.groupValues?.get(2).orEmpty()
+        val tw = textWidth
         val caption = TextPaint(footer).apply { textSize = body.textSize * 0.8f }
         val capLayout = alt.takeIf { it.isNotBlank() }?.let {
             StaticLayout.Builder.obtain(it, 0, it.length, caption, textWidth).setIncludePad(false).build()
         }
         val capH = capLayout?.let { it.height + pad } ?: 0f
-        val bmp = if (url.startsWith("data:")) runCatching {
+        val bmp = if (url.startsWith("data:")) decoded.getOrPut(url) { runCatching {
             val bytes = Base64.decode(url.substringAfter(","), Base64.DEFAULT)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= textWidth) sample *= 2
+            while (bounds.outWidth / (sample * 2) >= wideW) sample *= 2
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        }.getOrNull() else null
+        }.getOrNull() } else null
         val label = "[image] " + alt.ifBlank { url.takeIf { !it.startsWith("data:") }.orEmpty() }
         if (bmp == null) {
             val msg = if (url.startsWith("data:")) "image could not be decoded" else "image not shipped: $url"
             val h = body.textSize * 3
             return Block(id, Kind.IMAGE, label, (h + capH).toInt(), change) { c ->
-                c.drawRect(0f, 0f, textWidth.toFloat(), h, Paint().apply { color = Color.LTGRAY; style = Paint.Style.STROKE; strokeWidth = 3f })
+                c.drawRect(0f, 0f, tw.toFloat(), h, Paint().apply { color = Color.LTGRAY; style = Paint.Style.STROKE; strokeWidth = 3f })
                 c.drawText(msg, pad * 2, h / 2 + caption.textSize / 3, caption)
                 capLayout?.let { c.save(); c.translate(0f, h + pad); it.draw(c); c.restore() }
             }
@@ -150,7 +255,8 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
         val rows = t.lines().map { r -> r.trim().trim('|').split("|").map { it.trim() } }
         val n = rows.maxOf { it.size }
         val weight = (0 until n).map { c -> rows.maxOf { it.getOrNull(c)?.length ?: 0 }.coerceIn(6, 60).toFloat() }
-        val widths = weight.map { (textWidth * it / weight.sum()).toInt() }
+        val tw = textWidth
+        val widths = weight.map { (tw * it / weight.sum()).toInt() }
         val laid = rows.mapIndexed { ri, r ->
             (0 until n).map { c ->
                 val txt = inline(r.getOrNull(c) ?: "")
@@ -163,7 +269,7 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
         val total = rowH.sum().toInt()
         return Block(id, Kind.TABLE, rows.joinToString(" / ") { it.joinToString(" | ") }, total, change) { c ->
             var y = 0f
-            c.drawLine(0f, 0f, textWidth.toFloat(), 0f, grid)
+            c.drawLine(0f, 0f, tw.toFloat(), 0f, grid)
             laid.forEachIndexed { ri, r ->
                 var x = 0f
                 r.forEachIndexed { ci, l ->
@@ -171,7 +277,7 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
                     x += widths[ci]
                 }
                 y += rowH[ri]
-                c.drawLine(0f, y, textWidth.toFloat(), y, if (ri == 0) body else grid)
+                c.drawLine(0f, y, tw.toFloat(), y, if (ri == 0) body else grid)
             }
             var x = 0f
             c.drawLine(0f, 0f, 0f, y, grid)
@@ -199,13 +305,20 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
 
     fun draw(c: Canvas, page: Int) {
         c.drawColor(Color.WHITE)
-        if (notes) c.drawLine(marginX, topY, marginX, bottomY, rule)
+        if (notesOn(page)) c.drawLine(marginXOf(page), topY, marginXOf(page), bottomY, rule)
+        for (h in blocks) {
+            if (h.kind != Kind.DETAILS || !h.open) continue
+            val members = blocks.filter { it.page == page && (it === h || h.group in it.folds) }
+            if (members.isEmpty()) continue
+            val top = if (h.page == page) h.top else topY - pad
+            c.drawRoundRect(RectF(left - foldX(h.depth), top, left + textWidthOf(page) + foldX(h.depth), members.maxOf { it.bottom } + pad * 1.5f), pad, pad, foldBox)
+        }
         for (b in blocks) {
             if (b.page != page) continue
             c.save()
             val x = if (b.kind == Kind.BULLET) left + body.textSize * 1.2f else left
             if (b.kind == Kind.BULLET) c.drawCircle(left + body.textSize * 0.4f, b.top + body.textSize * 0.6f, body.textSize * 0.16f, body)
-            if (b.kind == Kind.CODE) c.drawLine(left - 10f, b.top, left - 10f, b.bottom, rule)
+            if (b.kind == Kind.CODE && b.depth == 0) c.drawLine(left - 10f, b.top, left - 10f, b.bottom, rule)
             if (b.change != Change.NONE) {
                 c.drawRect(left * 0.45f, b.top, left * 0.45f + 7f, b.bottom, bar)
                 tag?.let { c.drawText(it, left * 0.05f, b.top + tagPaint.textSize, tagPaint) }
@@ -218,11 +331,13 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
         c.drawText(label, width / 2f - footer.measureText(label) / 2, height * 0.985f, footer)
     }
 
-    fun blockForQuote(q: String): Block? {
+    fun blockForQuote(q: String): Block? = matchIn(blocks, q)
+
+    private fun matchIn(list: List<Block>, q: String): Block? {
         val key = norm(q).take(60)
         if (key.isEmpty()) return null
-        return blocks.firstOrNull { it.change != Change.DELETED && norm(it.text).startsWith(key) }
-            ?: blocks.firstOrNull { it.change != Change.DELETED && norm(it.text).contains(key.take(30)) }
+        return list.firstOrNull { it.change != Change.DELETED && norm(it.text).startsWith(key) }
+            ?: list.firstOrNull { it.change != Change.DELETED && norm(it.text).contains(key.take(30)) }
     }
 
     private fun norm(s: String) = s.replace("**", "").replace("`", "").replace(Regex("\\s+"), " ").trim().lowercase()
@@ -272,7 +387,7 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
             val out = mutableListOf<Pair<Kind, String>>()
             val lines = md.lines()
             var i = 0
-            fun special(l: String) = l.isBlank() || l.startsWith("#") || l.startsWith("```") || l.startsWith("|") || l.startsWith("- ") ||
+            fun special(l: String) = l.isBlank() || l.trimStart().startsWith("<details") || l.trimStart().startsWith("</details") || l.startsWith("#") || l.startsWith("```") || l.startsWith("|") || l.startsWith("- ") ||
                 Regex("""^\d+\. """).containsMatchIn(l) || IMAGE_LINE.matches(l.trim())
             while (i < lines.size) {
                 val l = lines[i]
@@ -284,6 +399,24 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
                         i++
                         out += (if (lang == "chart") Kind.CHART else Kind.CODE) to buf.joinToString("\n")
                     }
+                    l.trimStart().startsWith("<details") -> {
+                        val open = Regex("""\bopen\b""").containsMatchIn(l.substringBefore(">"))
+                        val buf = mutableListOf(l.substringAfter(">", ""))
+                        var depth = 1; var fence = false; i++
+                        while (i < lines.size) {
+                            val t = lines[i].trim()
+                            if (t.startsWith("```")) fence = !fence
+                            if (!fence && t.startsWith("<details")) depth++
+                            if (!fence && t.startsWith("</details")) { depth--; if (depth == 0) { i++; break } }
+                            buf += lines[i++]
+                        }
+                        var inner = buf.joinToString("\n")
+                        val m = SUMMARY.find(inner)
+                        val summary = m?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")?.trim()?.ifEmpty { null } ?: "Details"
+                        if (m != null) inner = inner.removeRange(m.range)
+                        out += Kind.DETAILS to listOf(summary, inner.trim('\n'), if (open) "1" else "0").joinToString(FIELD)
+                    }
+                    l.trimStart().startsWith("</details") || l.trimStart().startsWith("<summary") -> i++
                     IMAGE_LINE.matches(l.trim()) -> { out += Kind.IMAGE to l.trim(); i++ }
                     l.startsWith("|") -> {
                         val buf = mutableListOf<String>()

@@ -38,6 +38,7 @@ fn error(line: usize, msg: impl Into<String>, hint: impl Into<String>) -> Findin
 pub fn lint(md: &str, base: &Path) -> Vec<Finding> {
     let lines: Vec<&str> = md.lines().collect();
     let mut out = vec![];
+    check_details(&lines, &mut out);
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i];
@@ -88,6 +89,31 @@ pub fn lint(md: &str, base: &Path) -> Vec<Finding> {
         i += 1;
     }
     out
+}
+
+fn check_details(lines: &[&str], out: &mut Vec<Finding>) {
+    let mut fence = false;
+    let mut open: Vec<usize> = vec![];
+    for (k, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if t.starts_with("```") {
+            fence = !fence;
+        }
+        if fence {
+            continue;
+        }
+        if t.starts_with("<details") {
+            open.push(k + 1);
+            if !lines[k..lines.len().min(k + 3)].iter().any(|x| x.contains("<summary>")) {
+                out.push(warn(k + 1, "<details> without a <summary>", "add <summary>what is inside</summary> so the folded row says what it hides"));
+            }
+        } else if t.starts_with("</details") && open.pop().is_none() {
+            out.push(error(k + 1, "</details> with no matching <details>", "remove it or add the opening tag"));
+        }
+    }
+    for n in open {
+        out.push(error(n, "<details> is never closed", "add </details> on its own line after the hidden content"));
+    }
 }
 
 fn check_code(body: &[&str], start: usize, out: &mut Vec<Finding>) {
@@ -214,6 +240,13 @@ mod tests {
 
     fn sev(md: &str) -> Vec<(usize, Severity)> {
         lint(md, Path::new("/nonexistent")).iter().map(|f| (f.line, f.severity)).collect()
+    }
+
+    #[test]
+    fn checks_details_pairs() {
+        assert!(sev("<details>\n<summary>Query</summary>\n\n```sql\nselect 1\n```\n</details>\n").is_empty());
+        assert_eq!(sev("<details>\n<summary>Query</summary>\ntext\n")[0].1, Severity::Error);
+        assert_eq!(sev("<details>\ntext\n</details>\n")[0].1, Severity::Warn);
     }
 
     #[test]

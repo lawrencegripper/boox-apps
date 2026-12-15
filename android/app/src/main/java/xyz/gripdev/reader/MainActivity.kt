@@ -43,6 +43,8 @@ import kotlin.math.hypot
 
 private const val SEP = " ⁂ "
 
+private const val DIAGRAM = -1
+
 class MainActivity : Activity() {
     private val d by lazy { resources.displayMetrics.density }
     private val handler = Handler(Looper.getMainLooper())
@@ -50,8 +52,6 @@ class MainActivity : Activity() {
     private lateinit var surface: SurfaceView
     private lateinit var status: TextView
     private lateinit var pageBtn: Button
-    private lateinit var penBtn: Button
-    private lateinit var widthBtn: Button
     private lateinit var talkBtn: Button
 
     private var touchHelper: TouchHelper? = null
@@ -59,7 +59,6 @@ class MainActivity : Activity() {
     private var style = Style.FOUNTAIN
     private var widthIdx = 1
     private val widths = floatArrayOf(2.5f, 4f, 6f)
-    private val widthNames = arrayOf("S", "M", "L")
     private var maxPressure = 4096f
 
     private var doc: DocLayout? = null
@@ -86,7 +85,14 @@ class MainActivity : Activity() {
         items.clear(); sentStrokes.clear(); sentFile.delete(); persist()
     }
     private val pagePrefs by lazy { getSharedPreferences("pages", MODE_PRIVATE) }
-    private fun layoutKey() = "v${Hub.version(docId)}:${ReaderPrefs.layoutKey()}"
+    private fun layoutKey() = "v${Hub.version(docId)}:${ReaderPrefs.layoutKey(notesMode().name)}"
+    private fun notesMode() = when { ReaderPrefs.notesAuto -> NotesMode.AUTO; ReaderPrefs.notes -> NotesMode.ON; else -> NotesMode.OFF }
+    private fun commentQuotes() = Hub.threads.values.filter { it.doc == docId }.sortedBy { it.created }.map { it.quote.substringBefore(SEP) }
+    private fun layoutStale() = doc?.let { it.mode == NotesMode.AUTO && it.quotesKey != commentQuotes().hashCode() } == true
+    private var diagram = false
+    private var diagramFrom = 0
+    private lateinit var bar: LinearLayout
+    private lateinit var diagramBar: LinearLayout
 
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
@@ -135,19 +141,21 @@ class MainActivity : Activity() {
     private val hubListener: () -> Unit = {
         updateStatus()
         if (Hub.hasMd(docId) && Hub.version(docId) != loadedVersion) onDocChanged()
+        else if (layoutStale()) runOnUiThread { reflow("comments changed") }
         else if (cardsSignature() != cardsSig) scheduleRedraw()
     }
 
-    private fun cardsSignature(): String = if (!ReaderPrefs.notes) "off" else
+    private fun cardsSignature(): String = if (doc?.notesOn(page) != true) "off" else
         Hub.threads.values.filter { it.doc == docId }.joinToString("|") { "${it.id}:${it.label}:${it.status}:${it.msgs.size}:${it.msgs.lastOrNull()?.text?.length}" }
 
     private fun redrawMargin() {
         val dl = doc ?: return fullRedraw(reason = "cards changed, no layout")
+        if (layoutStale()) return reflow("comments changed")
         val c = baseCanvas ?: return
         Trace.span("redraw", "kind" to "margin", "reason" to "cards changed", "doc" to docId, "page" to page) {
             render(c, page)
             cardsSig = cardsSignature()
-            blit(Rect(dl.marginX.toInt(), 0, dl.width, dl.height))
+            blit(Rect(dl.marginXOf(page).toInt(), 0, dl.width, dl.height))
         }
     }
 
@@ -175,21 +183,21 @@ class MainActivity : Activity() {
         }
         root.addView(View(this).apply { setBackgroundColor(Color.BLACK) }, LinearLayout.LayoutParams(-1, (1 * d).toInt().coerceAtLeast(1)))
         root.addView(status)
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding((6 * d).toInt(), 0, (6 * d).toInt(), (6 * d).toInt()) }
-        fun btn(label: String, weight: Float = 1f, onClick: () -> Unit) = Button(this).apply {
+        bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding((6 * d).toInt(), 0, (6 * d).toInt(), (6 * d).toInt()) }
+        diagramBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding((6 * d).toInt(), 0, (6 * d).toInt(), (6 * d).toInt()); visibility = View.GONE }
+        fun btn(label: String, weight: Float = 1f, into: LinearLayout = bar, onClick: () -> Unit) = Button(this).apply {
             text = label; isAllCaps = false; textSize = 16f; setTextColor(Color.BLACK)
             background = GradientDrawable().apply { setColor(Color.WHITE); setStroke((1.5f * d).toInt(), Color.BLACK); cornerRadius = 6 * d }
             stateListAnimator = null; maxLines = 1; minWidth = 0; minimumWidth = 0; setPadding(0, 0, 0, 0)
             setOnClickListener { onClick() }
-            bar.addView(this, LinearLayout.LayoutParams(0, (48 * d).toInt(), weight).apply { setMargins((3 * d).toInt(), 0, (3 * d).toInt(), 0) })
+            into.addView(this, LinearLayout.LayoutParams(0, (48 * d).toInt(), weight).apply { setMargins((3 * d).toInt(), 0, (3 * d).toInt(), 0) })
         }
         btn("Docs") { finish() }
         btn("Prev") { turn(-1) }
         pageBtn = btn("1/1") { requestRedraw("refresh button", gc = true) }
         btn("Next") { turn(1) }
         btn("Undo") { undo() }
-        penBtn = btn("") { style = if (style == Style.FOUNTAIN) Style.PENCIL else Style.FOUNTAIN; applyPen() }
-        widthBtn = btn("") { widthIdx = (widthIdx + 1) % widths.size; applyPen() }
+        btn("Diagram", 1.3f) { openDiagram() }
         btn("Aa") { openSettings() }
         btn("Clear ink") { items.removeAll { it.page == page && it is InkStroke }; persist(); requestRedraw("clear ink") }
         talkBtn = btn("Hold: talk", 1.4f) {}
@@ -200,8 +208,13 @@ class MainActivity : Activity() {
             }
             true
         }
-        notesBtn = btn("Notes") { toggleNotes(!ReaderPrefs.notes) }
+        notesBtn = btn("Notes") { pressNotes() }
+        btn("Cancel", into = diagramBar) { closeDiagram(send = false) }
+        btn("Undo", into = diagramBar) { undo() }
+        btn("Clear", into = diagramBar) { items.removeAll { it.page == DIAGRAM && it is InkStroke }; persist(); requestRedraw("clear diagram") }
+        btn("Send diagram", 2f, into = diagramBar) { closeDiagram(send = true) }
         root.addView(bar)
+        root.addView(diagramBar)
         setContentView(root)
         updateLabels()
 
@@ -272,8 +285,9 @@ class MainActivity : Activity() {
             ))
             box.addView(heading("Margin notes"))
             box.addView(row(
-                Triple("Shown", ReaderPrefs.notes, { if (!ReaderPrefs.notes) relayoutFor { ReaderPrefs.notes = true } }),
-                Triple("Hidden", !ReaderPrefs.notes, { if (ReaderPrefs.notes) relayoutFor { ReaderPrefs.notes = false } }),
+                Triple("Auto", ReaderPrefs.notesAuto, { if (!ReaderPrefs.notesAuto) relayoutFor { ReaderPrefs.notesAuto = true } }),
+                Triple("Shown", !ReaderPrefs.notesAuto && ReaderPrefs.notes, { relayoutFor { ReaderPrefs.notesAuto = false; ReaderPrefs.notes = true } }),
+                Triple("Hidden", !ReaderPrefs.notesAuto && !ReaderPrefs.notes, { relayoutFor { ReaderPrefs.notesAuto = false; ReaderPrefs.notes = false } }),
             ))
             if (layoutChanged) box.addView(TextView(this).apply {
                 text = "Ink on this document was cleared because the text reflowed. Your sent comments are kept."
@@ -289,18 +303,81 @@ class MainActivity : Activity() {
         dlg.show()
     }
 
-    // hidden notes give the text the full width, so local ink no longer lines up and is dropped
-    private fun toggleNotes(on: Boolean) {
-        sendPendingInk()
-        ReaderPrefs.notes = on
-        clearInk()
-        doc?.let { relayout(it.width, it.height) }
+    // pages before the first one whose layout changed keep their ink; the current page's content stays in view
+    private fun reflow(reason: String) {
+        val old = doc ?: return
+        if (diagram) return
+        sendPendingInk(redraw = false)
+        val anchor = old.blocks.firstOrNull { it.page == page }?.id
+        relayout(old.width, old.height)
+        val nw = doc!!
+        page = nw.blocks.firstOrNull { it.id == anchor }?.page ?: page
+        savePage()
+        val first = (0 until maxOf(old.pageCount, nw.pageCount)).firstOrNull { old.pageSig(it) != nw.pageSig(it) }
+        if (first != null) {
+            items.removeAll { it is InkStroke && it.page >= first }
+            persist()
+        }
         updateLabels()
-        requestRedraw("notes toggled", gc = true)
+        requestRedraw(reason, gc = true)
+    }
+
+    // auto shows the margin only on pages with comments; a press pins the opposite of this page, a second press returns to auto
+    private fun pressNotes() {
+        if (ReaderPrefs.notesAuto) { ReaderPrefs.notesAuto = false; ReaderPrefs.notes = doc?.notesOn(page) != true }
+        else ReaderPrefs.notesAuto = true
+        reflow("notes button")
+    }
+
+    private fun openDiagram() {
+        if (doc == null || diagram) return
+        sendPendingInk(redraw = false)
+        diagramFrom = page; page = DIAGRAM; diagram = true
+        bar.visibility = View.GONE; diagramBar.visibility = View.VISIBLE
+        setStatus("Diagram: draw with the pen. Send diagram adds it as a comment on page ${diagramFrom + 1}; Cancel discards it.")
+        Trace.event("diagram.open", "doc" to docId, "page" to diagramFrom)
+        requestRedraw("diagram open", gc = true)
+    }
+
+    private fun closeDiagram(send: Boolean) {
+        val strokes = items.filterIsInstance<InkStroke>().filter { it.page == DIAGRAM }
+        if (send && strokes.isEmpty()) { setStatus("Nothing drawn yet. Draw with the pen, or Cancel."); return }
+        if (send) sendDiagram(strokes)
+        items.removeAll { it.page == DIAGRAM }
+        persist()
+        diagram = false; page = diagramFrom
+        diagramBar.visibility = View.GONE; bar.visibility = View.VISIBLE
+        updateLabels()
+        if (!send) updateStatus()
+        requestRedraw("diagram closed", gc = true)
+    }
+
+    private fun sendDiagram(strokes: List<InkStroke>) {
+        val dl = doc ?: return
+        val box = RectF(boundsOf(strokes[0])).also { b -> strokes.forEach { b.union(RectF(boundsOf(it))) } }
+        val m = 30 * d
+        val crop = Rect((box.left - m).toInt().coerceAtLeast(0), (box.top - m).toInt().coerceAtLeast(0),
+            (box.right + m).toInt().coerceAtMost(dl.width), (box.bottom + m).toInt().coerceAtMost(dl.height))
+        val bmp = Bitmap.createBitmap(crop.width(), crop.height(), Bitmap.Config.ARGB_8888)
+        Canvas(bmp).apply { drawColor(Color.WHITE); translate(-crop.left.toFloat(), -crop.top.toFloat()); strokes.forEach { drawStroke(this, it) } }
+        val blks = dl.blocks.filter { it.page == diagramFrom }.take(2)
+        val th = ReviewThread("t${System.currentTimeMillis()}", docId, null, diagramFrom, blks.joinToString(SEP) { it.text.take(160) },
+            "diagram for page ${diagramFrom + 1}", blks.firstOrNull()?.top ?: 0f, dy = 0f, docV = Hub.version(docId))
+        val msgId = "m${SystemClock.elapsedRealtimeNanos()}"
+        val f = File(File(filesDir, "ink").apply { mkdirs() }, "$msgId.png")
+        Trace.span("diagram.send", "doc" to docId, "strokes" to strokes.size) {
+            Hub.postLater(th, Msg(msgId, "me", "diagram", null, f.path, 0)) {
+                java.io.FileOutputStream(f).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out); out.fd.sync() }
+                bmp.recycle()
+                JSONObject().put("png_file", f.path)
+            }
+        }
+        Hub.save()
+        setStatus("Diagram sent for page ${diagramFrom + 1}.")
     }
 
     private fun relayout(w: Int, h: Int) {
-        doc = DocLayout(docMd, w, h, d, prevMd, redlineTag, ReaderPrefs.notes)
+        doc = DocLayout(docMd, w, h, d, prevMd, redlineTag, notesMode(), ReaderPrefs.flippedFolds(docId), commentQuotes())
         page = page.coerceIn(0, doc!!.pageCount - 1)
     }
 
@@ -380,11 +457,10 @@ class MainActivity : Activity() {
     }
 
     private fun updateLabels() {
-        if (!::penBtn.isInitialized) return
-        penBtn.text = if (style == Style.FOUNTAIN) "Fountain" else "Pencil"
-        widthBtn.text = "Width ${widthNames[widthIdx]}"
+        if (!::pageBtn.isInitialized) return
         pageBtn.text = "${page + 1}/${doc?.pageCount ?: 1}"
-        val on = ReaderPrefs.notes
+        val on = doc?.notesOn(page) == true
+        notesBtn.text = when { ReaderPrefs.notesAuto -> "Notes"; ReaderPrefs.notes -> "Notes on"; else -> "Notes off" }
         (notesBtn.background as GradientDrawable).setColor(if (on) Color.BLACK else Color.WHITE)
         notesBtn.setTextColor(if (on) Color.WHITE else Color.BLACK)
     }
@@ -392,7 +468,7 @@ class MainActivity : Activity() {
     private fun setStatus(s: String) = runOnUiThread { status.text = s }
 
     private fun updateStatus() {
-        if (recorder.active) return
+        if (recorder.active || diagram) return
         val n = Hub.threads.values.count { it.doc == docId }
         setStatus(Hub.statusLine() + " · $n threads. Pen: comment. Hold: talk for voice. Tap a card to open it.")
     }
@@ -428,6 +504,7 @@ class MainActivity : Activity() {
     }
 
     private fun onFinger(e: MotionEvent): Boolean {
+        if (diagram) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { fingerDown = PointF(e.x, e.y); fingerMoved = false; handler.postDelayed(holdToRecord, 450) }
             MotionEvent.ACTION_POINTER_DOWN -> { handler.removeCallbacks(holdToRecord); fingerMoved = true }
@@ -479,6 +556,7 @@ class MainActivity : Activity() {
     }
 
     private fun turn(delta: Int) {
+        if (diagram) return
         val n = doc?.pageCount ?: return
         val np = (page + delta).coerceIn(0, n - 1)
         if (np == page) return
@@ -489,9 +567,24 @@ class MainActivity : Activity() {
     }
 
     private fun tap(x: Float, y: Float) {
+        if (diagram) return
         cardRects.firstOrNull { it.first.contains(x, y) }?.let { (_, id) ->
             startActivity(Intent(this, ThreadActivity::class.java).putExtra("thread", id)); return
         }
+        doc?.foldAt(page, x, y)?.let { toggleFold(it) }
+    }
+
+    // only ink below the fold moves, so ink above it on this page and earlier pages stays
+    private fun toggleFold(b: Block) {
+        val key = b.group ?: return
+        sendPendingInk(redraw = false)
+        items.removeAll { it is InkStroke && (it.page > b.page || (it.page == b.page && (it.pts.maxOfOrNull { p -> p.y } ?: 0f) > b.top)) }
+        persist()
+        ReaderPrefs.flipFold(docId, key)
+        doc?.let { relayout(it.width, it.height) }
+        page = doc?.blocks?.firstOrNull { it.kind == Kind.DETAILS && it.group == key }?.page ?: page
+        Trace.event("fold.toggle", "doc" to docId, "open" to !b.open)
+        requestRedraw("fold toggled", gc = true)
     }
 
     // --- async send ---
@@ -501,7 +594,7 @@ class MainActivity : Activity() {
     /** The strokes are already on the panel, so a send only needs the margin repainted for its new card. */
     private fun sendPendingInk(redraw: Boolean = true) {
         handler.removeCallbacks(flushInk)
-        val pending = items.filterIsInstance<InkStroke>().filter { it.id !in sentStrokes }
+        val pending = items.filterIsInstance<InkStroke>().filter { it.id !in sentStrokes && it.page != DIAGRAM }
         if (pending.isEmpty()) return
         // ink left unsent by a previous run can be found before the page is laid out
         val dl = doc ?: run { handler.postDelayed(flushInk, 1000); return }
@@ -552,7 +645,7 @@ class MainActivity : Activity() {
         val dl = doc!!
         val last = items.lastOrNull { it.page == page && it is InkStroke } as InkStroke?
         val y = last?.let { boundsOf(it).centerY().toFloat() } ?: (dl.height / 2f)
-        return PointF(dl.marginX + 40 * d, y.coerceIn(40 * d, dl.height - 40 * d))
+        return PointF(dl.marginXOf(page) + 40 * d, y.coerceIn(40 * d, dl.height - 40 * d))
     }
 
     private fun startRecording(x: Float, y: Float, attachTo: ReviewThread?) {
@@ -606,27 +699,32 @@ class MainActivity : Activity() {
     // --- rendering ---
 
     private fun render(c: Canvas, p: Int, cards: Boolean = true) {
+        if (p == DIAGRAM) {
+            c.drawColor(Color.WHITE)
+            val hint = "Diagram for page ${diagramFrom + 1}. Draw with the pen, then Send diagram."
+            c.drawText(hint, 24 * d, 30 * d, TextPaint(cardText).apply { textSize = 15 * d })
+            for (it in items) if (it.page == p && it is InkStroke) drawStroke(c, it)
+            cardRects.clear()
+            return
+        }
         doc?.draw(c, p)
         if (c === baseCanvas) { cardText.typeface = ReaderPrefs.face; cardHead.typeface = ReaderPrefs.boldFace }
         for (it in items) if (it.page == p && it is InkStroke) drawStroke(c, it)
-        if (cards && ReaderPrefs.notes) drawCards(c, p) else if (cards) cardRects.clear()
+        if (cards && doc?.notesOn(p) == true) drawCards(c, p) else if (cards) cardRects.clear()
         if (c === baseCanvas && ReaderPrefs.darker) Trace.span("darken") { base?.let { Edges.darken(it) } }
     }
 
     private fun drawCards(c: Canvas, p: Int) {
         val dl = doc ?: return
         cardRects.clear()
-        val x0 = dl.marginX + 8 * d
+        val x0 = dl.marginXOf(p) + 8 * d
         val w = (dl.width - x0 - 8 * d).toInt()
         val pad = 6 * d
         var lastBottom = 0f
         val visible = Hub.threads.values.filter { it.doc == docId }.mapNotNull { t ->
-            // same doc version: the ink hasn't moved; after an update, follow the block it was on
-            if (t.docV == Hub.version(docId)) { if (t.page == p) t to t.y else null }
-            else {
-                val blk = dl.blockForQuote(t.quote.substringBefore(SEP))
-                if ((blk?.page ?: t.page) != p) null else t to (blk?.let { it.top + t.dy } ?: t.y)
-            }
+            // cards follow their block: pages reflow as the margin comes and goes
+            val blk = dl.blockForQuote(t.quote.substringBefore(SEP))
+            if ((blk?.page ?: t.page) != p) null else t to (blk?.let { it.top + t.dy } ?: t.y)
         }.sortedBy { it.second }
         for ((t, y) in visible) {
             val head = "#${t.label ?: "…"}  " + when (t.status) { "replied" -> "Claude replied"; "updated" -> "✓ updated"; "update requested", "updating" -> "updating…"; "waiting" -> "waiting for the session"; else -> if (t.msgs.any { it.author == "claude" }) "" else "sent" }
@@ -702,7 +800,7 @@ class MainActivity : Activity() {
         savePage()
     }
 
-    private fun savePage() { if (docId.isNotEmpty()) pagePrefs.edit().putInt(docId, page).apply() }
+    private fun savePage() { if (docId.isNotEmpty() && page >= 0) pagePrefs.edit().putInt(docId, page).apply() }
 
     override fun onResume() {
         super.onResume()

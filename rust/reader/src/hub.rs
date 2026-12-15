@@ -787,6 +787,10 @@ impl Hub {
                     lines.push("My comment (handwritten, read the image):".into());
                     lines.push(msg.file.clone().unwrap_or_default());
                 }
+                "diagram" => {
+                    lines.push("My diagram (drawn on a blank page, read the image):".into());
+                    lines.push(msg.file.clone().unwrap_or_default());
+                }
                 _ => {
                     lines.push("My comment:".into());
                     lines.extend(quoted(&msg.text.clone().unwrap_or_default(), 2000));

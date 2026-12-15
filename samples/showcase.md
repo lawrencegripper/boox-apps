@@ -56,6 +56,26 @@ tablet ──▶ outbox ──iroh──▶ hub ──▶ Claude session
 | us-east | 188 | 12 | 4 days |
 | asia-se | 64 | 4 | 2 days |
 
+## Folded detail
+
+The failed-job counts come from one query over the job log; open it to check the filter.
+
+<details>
+<summary>Failed jobs by region, full query</summary>
+
+```sql
+SELECT region,
+       count(DISTINCT host)            AS hosts,
+       countIf(status = 'failed')      AS failed_jobs,
+       dateDiff('day', min(ts), now()) AS oldest_days
+FROM jobs.log
+WHERE ts > now() - INTERVAL 14 DAY
+GROUP BY region
+ORDER BY failed_jobs DESC
+```
+
+</details>
+
 ## The palette
 
 ![Kaleido 3 palette swatch](palette.png)

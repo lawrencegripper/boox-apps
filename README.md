@@ -2,7 +2,7 @@
 
 Review Claude Code's documents on a Boox e-ink tablet with a pen and your voice.
 
-A Claude Code session opens a markdown doc on the tablet. You write in the margin or hold to record a voice note on a passage. Each comment is delivered back into that session as a prompt; Claude's reply appears as a card next to the passage. Tap **Update document** and Claude edits the source, pushes a new version, and the tablet redlines what changed.
+A Claude Code session opens a markdown doc on the tablet. You write in the margin, hold to record a voice note on a passage, or tap **Diagram** for a blank page to sketch on. Each comment is delivered back into that session as a prompt; Claude's reply appears as a card next to the passage. Tap **Update document** and Claude edits the source, pushes a new version, and the tablet redlines what changed.
 
 ```
 tablet (Android app) ──USB or iroh──▶ hub (reader serve) ──▶ Claude Code session

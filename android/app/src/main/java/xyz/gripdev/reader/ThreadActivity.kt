@@ -105,10 +105,10 @@ class ThreadActivity : Activity() {
                 }
             }
             box.addView(TextView(this).apply {
-                text = if (mine) "You" + when (m.kind) { "voice" -> "  ·  voice ${fmt(m.durMs)}  ▶ tap to play"; "ink" -> "  ·  handwriting"; else -> "" } else "Claude"
+                text = if (mine) "You" + when (m.kind) { "voice" -> "  ·  voice ${fmt(m.durMs)}  ▶ tap to play"; "ink" -> "  ·  handwriting"; "diagram" -> "  ·  diagram"; else -> "" } else "Claude"
                 typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.BLACK); textSize = 16f
             })
-            if (m.kind == "ink" && m.file != null && File(m.file).exists()) {
+            if ((m.kind == "ink" || m.kind == "diagram") && m.file != null && File(m.file).exists()) {
                 box.addView(ImageView(this).apply { setImageBitmap(images.getOrPut(m.file) { BitmapFactory.decodeFile(m.file) }); adjustViewBounds = true })
             }
             if (m.text != null || m.kind == "voice") box.addView(TextView(this).apply {

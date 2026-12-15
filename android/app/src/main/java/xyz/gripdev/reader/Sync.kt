@@ -701,7 +701,7 @@ object Hub {
     fun summary(t: ReviewThread): String {
         val mine = t.msgs.lastOrNull { it.author == "me" }
         val theirs = t.msgs.lastOrNull { it.author == "claude" }
-        val me = when { mine == null -> ""; mine.text != null -> mine.text!!; mine.kind == "ink" -> "(handwriting)"; else -> "(voice, transcribing...)" }
+        val me = when { mine == null -> ""; mine.text != null -> mine.text!!; mine.kind == "ink" -> "(handwriting)"; mine.kind == "diagram" -> "(diagram)"; else -> "(voice, transcribing...)" }
         return buildString {
             append(me.take(140))
             if (theirs != null) append("\nClaude: ").append(theirs.text?.take(200))

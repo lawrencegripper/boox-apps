@@ -18,6 +18,10 @@ object ReaderPrefs {
     var notes: Boolean
         get() = p.getBoolean("notes", true)
         set(v) = p.edit().putBoolean("notes", v).apply()
+    var notesAuto: Boolean
+        get() = p.getBoolean("notesAuto", true)
+        set(v) = p.edit().putBoolean("notesAuto", v).apply()
+
 
     var font: Family
         get() = Family.entries.getOrElse(p.getInt("font", 0)) { Family.ROBOTO }
@@ -35,9 +39,16 @@ object ReaderPrefs {
     val sans get() = Fonts.get(Family.ROBOTO, weights[weightIdx])
     val sansBold get() = Fonts.get(Family.ROBOTO, weights[weightIdx] + 300)
 
+    fun flippedFolds(doc: String): Set<String> = p.getStringSet("folds:$doc", null).orEmpty()
+    fun flipFold(doc: String, key: String) {
+        val s = flippedFolds(doc).toMutableSet()
+        if (!s.remove(key)) s += key
+        p.edit().putStringSet("folds:$doc", s).apply()
+    }
+
     val body get() = sizes[sizeIdx]
     val lineMult get() = if (relaxed) 1.45f else 1.15f
 
     /** Changes whenever text would reflow, so ink drawn on the old layout is dropped. */
-    fun layoutKey() = "s${body.toInt()}" + (if (relaxed) "r" else "n") + (if (notes) "m" else "f") + "${font.name}${weightIdx}h"
+    fun layoutKey(notes: String) = "s${body.toInt()}" + (if (relaxed) "r" else "n") + notes + "${font.name}${weightIdx}h"
 }

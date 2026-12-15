@@ -470,7 +470,7 @@ class MainActivity : Activity() {
     private fun updateStatus() {
         if (recorder.active || diagram) return
         val n = Hub.threads.values.count { it.doc == docId }
-        setStatus(Hub.statusLine() + " · $n threads. Pen: comment. Hold: talk for voice. Tap a card to open it.")
+        setStatus(Hub.statusLine() + " · $n threads. Pen: comment. Hold: voice. Tap left or right half: page.")
     }
 
     private val rawCallback = object : RawInputCallback() {
@@ -571,7 +571,8 @@ class MainActivity : Activity() {
         cardRects.firstOrNull { it.first.contains(x, y) }?.let { (_, id) ->
             startActivity(Intent(this, ThreadActivity::class.java).putExtra("thread", id)); return
         }
-        doc?.foldAt(page, x, y)?.let { toggleFold(it) }
+        doc?.foldAt(page, x, y)?.let { toggleFold(it); return }
+        turn(if (x < surface.width / 2f) -1 else 1)
     }
 
     // only ink below the fold moves, so ink above it on this page and earlier pages stays

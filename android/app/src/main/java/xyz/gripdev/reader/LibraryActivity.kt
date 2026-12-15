@@ -32,7 +32,7 @@ class LibraryActivity : Activity() {
         val p = (20 * d).toInt()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(p, p, p, p / 2) }
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, p / 2) }
-        header.addView(text("Reader", 30f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(text("gripdev reader", 30f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(text("Todo  ›", 20f, bold = true).apply {
             val pad = (12 * d).toInt()
             setPadding(pad * 2, pad, pad * 2, pad)

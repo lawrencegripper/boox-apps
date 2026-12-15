@@ -1,5 +1,5 @@
 //! Spans from the hub and the tablet, written as JSONL and optionally exported over OTLP/HTTP JSON.
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,12 +27,19 @@ pub fn file_path(dir: &Path) -> PathBuf {
 
 /// Installs the span layer. Call once, inside the tokio runtime when OTLP export may be on.
 pub fn init(dir: &Path) {
-    let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok().filter(|s| !s.is_empty()).map(|ep| {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(export_otlp(ep, rx));
-        tx
+    let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|ep| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(export_otlp(ep, rx));
+            tx
+        });
+    let _ = SINK.set(Sink {
+        path: file_path(dir),
+        file: Mutex::new(None),
+        otlp,
     });
-    let _ = SINK.set(Sink { path: file_path(dir), file: Mutex::new(None), otlp });
     let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(SpanLayer));
 }
 
@@ -43,7 +50,11 @@ pub fn write(rec: Value) {
         let _ = tx.send(rec.clone());
     }
     let mut guard = sink.file.lock().unwrap();
-    if guard.as_ref().and_then(|f| f.metadata().ok()).is_some_and(|m| m.len() > ROTATE_BYTES) {
+    if guard
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .is_some_and(|m| m.len() > ROTATE_BYTES)
+    {
         *guard = None;
         let _ = std::fs::rename(&sink.path, sink.path.with_extension("1.jsonl"));
     }
@@ -61,7 +72,11 @@ pub fn traceparent_of(span: &tracing::Span) -> String {
     tracing::dispatcher::get_default(|d| {
         d.downcast_ref::<tracing_subscriber::Registry>()
             .and_then(|r| r.span(&id))
-            .and_then(|s| s.extensions().get::<SpanData>().map(|sd| format!("00-{}-{}-01", sd.trace_id, sd.span_id)))
+            .and_then(|s| {
+                s.extensions()
+                    .get::<SpanData>()
+                    .map(|sd| format!("00-{}-{}-01", sd.trace_id, sd.span_id))
+            })
             .unwrap_or_default()
     })
 }
@@ -76,7 +91,10 @@ pub fn rand_hex(bytes: usize) -> String {
 }
 
 fn unix_ms() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
 }
 
 /// `00-<trace>-<span>-<flags>` -> (trace_id, span_id)
@@ -136,7 +154,11 @@ struct SpanLayer;
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanLayer {
     // iroh and quinn emit thousands of internal spans per request; only the hub's own are worth keeping
     fn enabled(&self, meta: &tracing::Metadata<'_>, _ctx: Context<'_, S>) -> bool {
-        if meta.is_span() { meta.name().starts_with("hub.") } else { meta.target().starts_with("reader") }
+        if meta.is_span() {
+            meta.name().starts_with("hub.")
+        } else {
+            meta.target().starts_with("reader")
+        }
     }
 
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
@@ -182,22 +204,24 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanLayer {
         let mut f = Fields::default();
         event.record(&mut f);
         let is_err = *event.metadata().level() <= tracing::Level::WARN;
-        if let Some(d) = span.extensions_mut().get_mut::<SpanData>() {
-            if let Some(msg) = f.message.or(f.error.clone()) {
-                let notes = d.attrs.entry("notes").or_insert_with(|| json!([]));
-                if let Some(a) = notes.as_array_mut() {
-                    a.push(json!(msg));
-                }
-                if is_err && d.error.is_none() {
-                    d.error = Some(f.error.unwrap_or(msg));
-                }
+        if let Some(d) = span.extensions_mut().get_mut::<SpanData>()
+            && let Some(msg) = f.message.or(f.error.clone())
+        {
+            let notes = d.attrs.entry("notes").or_insert_with(|| json!([]));
+            if let Some(a) = notes.as_array_mut() {
+                a.push(json!(msg));
+            }
+            if is_err && d.error.is_none() {
+                d.error = Some(f.error.unwrap_or(msg));
             }
         }
     }
 
     fn on_close(&self, id: Id, ctx: Context<'_, S>) {
         let Some(span) = ctx.span(&id) else { return };
-        let Some(d) = span.extensions_mut().remove::<SpanData>() else { return };
+        let Some(d) = span.extensions_mut().remove::<SpanData>() else {
+            return;
+        };
         write(json!({
             "source": "hub",
             "trace_id": d.trace_id,
@@ -216,7 +240,11 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanLayer {
 fn otlp_span(rec: &Value) -> Value {
     let attrs: Vec<Value> = rec["attrs"]
         .as_object()
-        .map(|m| m.iter().map(|(k, v)| json!({"key": k, "value": {"stringValue": v.as_str().map(String::from).unwrap_or_else(|| v.to_string())}})).collect())
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| json!({"key": k, "value": {"stringValue": v.as_str().map(String::from).unwrap_or_else(|| v.to_string())}}))
+                .collect()
+        })
         .unwrap_or_default();
     let start = rec["start"].as_f64().unwrap_or(0.0);
     let end = start + rec["duration_ms"].as_f64().unwrap_or(0.0);
@@ -251,7 +279,10 @@ async fn export_otlp(endpoint: String, mut rx: tokio::sync::mpsc::UnboundedRecei
         }
         let mut by_source: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
         for r in &batch {
-            by_source.entry(r["source"].as_str().unwrap_or("hub").to_string()).or_default().push(otlp_span(r));
+            by_source
+                .entry(r["source"].as_str().unwrap_or("hub").to_string())
+                .or_default()
+                .push(otlp_span(r));
         }
         let resource_spans: Vec<Value> = by_source
             .into_iter()

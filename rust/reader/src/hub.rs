@@ -4,15 +4,15 @@ use reader_core::iroh::endpoint::Connection;
 use reader_core::iroh::{EndpointId, SecretKey};
 use reader_core::{Request, Response};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 use tracing::field::Empty;
-use tracing::{info_span, Instrument, Span};
+use tracing::{Instrument, Span, info_span};
 
 mod todo;
 
@@ -31,7 +31,11 @@ fn config_value(key: &str) -> Option<String> {
 /// A command template from the environment (`env`) or the config file (`key`), split into argv,
 /// honouring quotes and a leading `~/`.
 pub fn cmd_setting(env: &str, key: &str) -> Option<Vec<String>> {
-    let raw = std::env::var(env).ok().filter(|s| !s.trim().is_empty()).or_else(|| config_value(key)).filter(|s| !s.trim().is_empty())?;
+    let raw = std::env::var(env)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| config_value(key))
+        .filter(|s| !s.trim().is_empty())?;
     let mut out = vec![];
     let mut cur = String::new();
     let (mut quote, mut any) = (None::<char>, false);
@@ -58,7 +62,12 @@ pub fn cmd_setting(env: &str, key: &str) -> Option<Vec<String>> {
         out.push(cur);
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    Some(out.into_iter().map(|a| a.strip_prefix("~/").map(|r| format!("{home}/{r}")).unwrap_or(a)).collect()).filter(|v: &Vec<String>| !v.is_empty())
+    Some(
+        out.into_iter()
+            .map(|a| a.strip_prefix("~/").map(|r| format!("{home}/{r}")).unwrap_or(a))
+            .collect(),
+    )
+    .filter(|v: &Vec<String>| !v.is_empty())
 }
 
 fn command(argv: &[String]) -> Command {
@@ -231,14 +240,27 @@ pub fn write_private(path: &Path, data: &str) -> Result<()> {
 
 fn slug(s: &str) -> String {
     let lower = s.to_lowercase();
-    let replaced: String = lower.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' { c } else { '-' }).collect();
+    let replaced: String = lower
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     let collapsed = regex::Regex::new("-{2,}").unwrap().replace_all(&replaced, "-").to_string();
     collapsed.trim_matches('-').to_string()
 }
 
 fn doc_id(src: &str) -> String {
     let p = Path::new(src);
-    let parent = p.parent().and_then(|x| x.file_name()).map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let parent = p
+        .parent()
+        .and_then(|x| x.file_name())
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_default();
     let parent = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}-").unwrap().replace(&parent, "").to_string();
     let stem = p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     slug(&format!("{parent}-{stem}"))
@@ -247,7 +269,12 @@ fn doc_id(src: &str) -> String {
 fn title_of(md: &str, src: &str) -> String {
     md.lines()
         .find_map(|l| l.strip_prefix("# ").map(|t| t.trim().to_string()))
-        .unwrap_or_else(|| Path::new(src).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default())
+        .unwrap_or_else(|| {
+            Path::new(src)
+                .file_name()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default()
+        })
 }
 
 fn ct_eq(a: &str, b: &str) -> bool {
@@ -285,7 +312,12 @@ fn one_line(s: &str, max: usize) -> String {
 /// Untrusted text as "> " lines, so nothing in it can pose as a hub line.
 fn quoted(s: &str, max: usize) -> Vec<String> {
     let capped: String = s.chars().take(max).collect();
-    let lines: Vec<String> = capped.lines().map(|l| one_line(l, max)).filter(|l| !l.is_empty()).map(|l| format!("> {l}")).collect();
+    let lines: Vec<String> = capped
+        .lines()
+        .map(|l| one_line(l, max))
+        .filter(|l| !l.is_empty())
+        .map(|l| format!("> {l}"))
+        .collect();
     if lines.is_empty() { vec!["> (empty)".into()] } else { lines }
 }
 
@@ -312,7 +344,9 @@ pub fn validate_src(src: &str) -> std::result::Result<(), String> {
 
 fn has_claude_agent(v: &Value) -> bool {
     match v {
-        Value::Object(m) => m.iter().any(|(k, v)| (k == "agent" && v.as_str() == Some("claude")) || has_claude_agent(v)),
+        Value::Object(m) => m
+            .iter()
+            .any(|(k, v)| (k == "agent" && v.as_str() == Some("claude")) || has_claude_agent(v)),
         Value::Array(a) => a.iter().any(has_claude_agent),
         _ => false,
     }
@@ -332,7 +366,10 @@ impl Hub {
             write_private(&token_file, &new_token())?;
         }
         let token = std::fs::read_to_string(&token_file)?.trim().to_string();
-        let mut st: State = std::fs::read_to_string(dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut st: State = std::fs::read_to_string(dir.join("state.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let docs_dir = files.join("docs");
         std::fs::create_dir_all(&docs_dir)?;
         for d in st.docs.values_mut() {
@@ -343,7 +380,10 @@ impl Hub {
                 std::fs::write(&f, &d.md)?;
             }
         }
-        let devices: Vec<Device> = std::fs::read_to_string(dir.join("devices.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let devices: Vec<Device> = std::fs::read_to_string(dir.join("devices.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let (seq_tx, _) = watch::channel(st.seq);
         Ok(Arc::new(Hub {
             st: Mutex::new(st),
@@ -374,7 +414,9 @@ impl Hub {
 
     pub fn flush(&self) {
         use std::io::Write;
-        let Ok(s) = serde_json::to_string(&*self.st.lock().unwrap()) else { return };
+        let Ok(s) = serde_json::to_string(&*self.st.lock().unwrap()) else {
+            return;
+        };
         let tmp = self.dir.join("state.tmp");
         let ok = std::fs::File::create(&tmp).and_then(|mut f| {
             f.write_all(s.as_bytes())?;
@@ -409,7 +451,15 @@ impl Hub {
     pub fn resume_forwards(self: &Arc<Self>) {
         let pending: Vec<(String, Msg)> = {
             let st = self.st.lock().unwrap();
-            st.threads.iter().flat_map(|(tid, t)| t.msgs.iter().filter(|m| m.author == "me" && !m.forwarded).map(move |m| (tid.clone(), m.clone()))).collect()
+            st.threads
+                .iter()
+                .flat_map(|(tid, t)| {
+                    t.msgs
+                        .iter()
+                        .filter(|m| m.author == "me" && !m.forwarded)
+                        .map(move |m| (tid.clone(), m.clone()))
+                })
+                .collect()
         };
         for (tid, msg) in pending {
             log(&format!("resuming forward of {} in {tid}", msg.id));
@@ -428,13 +478,23 @@ impl Hub {
     }
 
     fn emit(&self, mut ev: Value) {
-        let span = info_span!("hub.emit", kind = ev["type"].as_str().unwrap_or(""), doc = ev["doc"].as_str().unwrap_or(""), seq = Empty);
+        let span = info_span!(
+            "hub.emit",
+            kind = ev["type"].as_str().unwrap_or(""),
+            doc = ev["doc"].as_str().unwrap_or(""),
+            seq = Empty
+        );
         let _g = span.enter();
         let seq = {
             let mut st = self.st.lock().unwrap();
             st.seq += 1;
             ev["seq"] = json!(st.seq);
-            ev["ts"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+            ev["ts"] = json!(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            );
             st.events.push(ev.clone());
             let n = st.events.len();
             if n > 2000 {
@@ -460,7 +520,10 @@ impl Hub {
     }
 
     fn thread_by_ref(st: &State, r: &str) -> Option<String> {
-        st.labels.iter().find(|(tid, lab)| lab.as_str() == r || tid.as_str() == r).map(|(t, _)| t.clone())
+        st.labels
+            .iter()
+            .find(|(tid, lab)| lab.as_str() == r || tid.as_str() == r)
+            .map(|(t, _)| t.clone())
     }
 
     // --- delivery to the owning Claude pane ---
@@ -475,7 +538,9 @@ impl Hub {
         let mut cmd = command(&argv);
         cmd.arg(pane);
         match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
-            Ok(Ok(out)) if out.status.success() => serde_json::from_slice::<Value>(&out.stdout).map(|v| has_claude_agent(&v)).unwrap_or(true),
+            Ok(Ok(out)) if out.status.success() => serde_json::from_slice::<Value>(&out.stdout)
+                .map(|v| has_claude_agent(&v))
+                .unwrap_or(true),
             _ => false,
         }
     }
@@ -497,7 +562,11 @@ impl Hub {
         match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
             Ok(Ok(out)) if out.status.success() => true,
             Ok(Ok(out)) => {
-                let m = format!("deliver failed {} {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>());
+                let m = format!(
+                    "deliver failed {} {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>()
+                );
                 Span::current().record("error", m.as_str());
                 log(&m);
                 false
@@ -522,7 +591,13 @@ impl Hub {
     /// Delivers now or queues for the retry loop; false when queued.
     async fn deliver(&self, did: &str, text: String) -> bool {
         let pane = self.pane_of(did);
-        let span = info_span!("hub.deliver", doc = did, pane = pane.as_deref().unwrap_or(""), delivered = Empty, error = Empty);
+        let span = info_span!(
+            "hub.deliver",
+            doc = did,
+            pane = pane.as_deref().unwrap_or(""),
+            delivered = Empty,
+            error = Empty
+        );
         let ok = self.try_deliver(pane, &text).instrument(span.clone()).await;
         span.record("delivered", ok);
         if ok {
@@ -547,7 +622,13 @@ impl Hub {
                 if t.doc.as_deref() != Some(did) || tid.is_some_and(|x| x != id) {
                     continue;
                 }
-                let next = if waiting { "waiting" } else if t.status == "waiting" { "open" } else { continue };
+                let next = if waiting {
+                    "waiting"
+                } else if t.status == "waiting" {
+                    "open"
+                } else {
+                    continue;
+                };
                 if t.status != next {
                     t.status = next.into();
                     out.push((id.clone(), labels.get(id).cloned().unwrap_or_default(), next.to_string()));
@@ -570,7 +651,13 @@ impl Hub {
                     let next = self.st.lock().unwrap().undelivered.get(&did).and_then(|v| v.first().cloned());
                     let Some(text) = next else { break };
                     let pane = self.pane_of(&did);
-                    let span = info_span!("hub.deliver.retry", doc = did.as_str(), pane = pane.as_deref().unwrap_or(""), delivered = Empty, error = Empty);
+                    let span = info_span!(
+                        "hub.deliver.retry",
+                        doc = did.as_str(),
+                        pane = pane.as_deref().unwrap_or(""),
+                        delivered = Empty,
+                        error = Empty
+                    );
                     let ok = self.try_deliver(pane, &text).instrument(span.clone()).await;
                     span.record("delivered", ok);
                     if !ok {
@@ -603,16 +690,20 @@ impl Hub {
         loop {
             if let Ok(out) = Command::new("adb").arg("devices").output().await {
                 let devs = String::from_utf8_lossy(&out.stdout);
-                if devs.lines().any(|l| l.ends_with("\tdevice")) {
-                    if let Ok(rl) = Command::new("adb").args(["reverse", "--list"]).output().await {
-                        if rl.status.success() && !String::from_utf8_lossy(&rl.stdout).contains(&format!("tcp:{port}")) {
-                            let span = info_span!("hub.adb.reverse", port, ok = Empty);
-                            let r = Command::new("adb").args(["reverse", &format!("tcp:{port}"), &format!("tcp:{port}")]).output().instrument(span.clone()).await;
-                            span.record("ok", r.is_ok_and(|o| o.status.success()));
-                            drop(span);
-                            log("adb reverse restored");
-                        }
-                    }
+                if devs.lines().any(|l| l.ends_with("\tdevice"))
+                    && let Ok(rl) = Command::new("adb").args(["reverse", "--list"]).output().await
+                    && rl.status.success()
+                    && !String::from_utf8_lossy(&rl.stdout).contains(&format!("tcp:{port}"))
+                {
+                    let span = info_span!("hub.adb.reverse", port, ok = Empty);
+                    let r = Command::new("adb")
+                        .args(["reverse", &format!("tcp:{port}"), &format!("tcp:{port}")])
+                        .output()
+                        .instrument(span.clone())
+                        .await;
+                    span.record("ok", r.is_ok_and(|o| o.status.success()));
+                    drop(span);
+                    log("adb reverse restored");
                 }
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -631,7 +722,11 @@ impl Hub {
         anyhow::ensure!(st.success(), "ffmpeg failed");
         if let Some(argv) = &self.transcribe_cmd {
             let out = command(argv).arg(&wav).output().await?;
-            anyhow::ensure!(out.status.success(), "READER_TRANSCRIBE failed: {}", String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>());
+            anyhow::ensure!(
+                out.status.success(),
+                "READER_TRANSCRIBE failed: {}",
+                String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>()
+            );
             return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
         }
         anyhow::ensure!(Path::new(HANDY).exists(), "no transcriber: set READER_TRANSCRIBE or install Handy");
@@ -643,7 +738,17 @@ impl Hub {
                 return Ok(v.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string());
             }
         }
-        log(&format!("handy produced no JSON: {}", String::from_utf8_lossy(&out.stderr).chars().rev().take(300).collect::<String>().chars().rev().collect::<String>()));
+        log(&format!(
+            "handy produced no JSON: {}",
+            String::from_utf8_lossy(&out.stderr)
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
+        ));
         Ok(String::new())
     }
 
@@ -663,15 +768,18 @@ impl Hub {
         let label = {
             let mut st = self.st.lock().unwrap();
             if !st.threads.contains_key(&tid) {
-                st.threads.insert(tid.clone(), Thread {
-                    id: tid.clone(),
-                    doc: sv("doc"),
-                    page: body.get("page").cloned().unwrap_or(Value::Null),
-                    quote: sv("quote").unwrap_or_default(),
-                    anchor: sv("anchor").unwrap_or_default(),
-                    status: "open".into(),
-                    msgs: vec![],
-                });
+                st.threads.insert(
+                    tid.clone(),
+                    Thread {
+                        id: tid.clone(),
+                        doc: sv("doc"),
+                        page: body.get("page").cloned().unwrap_or(Value::Null),
+                        quote: sv("quote").unwrap_or_default(),
+                        anchor: sv("anchor").unwrap_or_default(),
+                        status: "open".into(),
+                        msgs: vec![],
+                    },
+                );
             }
             let label = Self::label_for(&mut st, &tid);
             if st.threads[&tid].msgs.iter().any(|m| m.id == mid) {
@@ -712,10 +820,10 @@ impl Hub {
             }
             let doc = th.doc.clone();
             let mut unsettled = false;
-            if msg.author == "claude" {
-                if let Some(d) = doc.as_ref().and_then(|d| st.docs.get_mut(d)) {
-                    unsettled = std::mem::replace(&mut d.settled, false);
-                }
+            if msg.author == "claude"
+                && let Some(d) = doc.as_ref().and_then(|d| st.docs.get_mut(d))
+            {
+                unsettled = std::mem::replace(&mut d.settled, false);
             }
             (label, msg, doc, unsettled)
         };
@@ -727,36 +835,37 @@ impl Hub {
     }
 
     async fn forward(self: Arc<Self>, tid: String, mut msg: Msg) {
-        if msg.kind == "voice" && msg.text.is_none() {
-            if let Some(f) = msg.file.clone() {
-                let span = info_span!("hub.transcribe", file = f.as_str(), chars = Empty, error = Empty);
-                let text = match self.transcribe(Path::new(&f)).instrument(span.clone()).await {
-                    Ok(t) if !t.is_empty() => {
-                        span.record("chars", t.len());
-                        t
-                    }
-                    Ok(_) => {
-                        span.record("error", "no speech recognised");
-                        "(inaudible)".into()
-                    }
-                    Err(e) => {
-                        span.record("error", e.to_string().as_str());
-                        log(&format!("transcribe failed {e}"));
-                        "(transcription failed)".into()
-                    }
-                };
-                drop(span);
-                msg.text = Some(text.clone());
-                let (doc, label) = {
-                    let mut st = self.st.lock().unwrap();
-                    if let Some(m) = st.threads.get_mut(&tid).and_then(|t| t.msgs.iter_mut().find(|m| m.id == msg.id)) {
-                        m.text = Some(text);
-                    }
-                    self.save_locked(&st);
-                    (st.threads[&tid].doc.clone(), st.labels[&tid].clone())
-                };
-                self.emit(json!({"type": "message", "doc": doc, "thread": tid, "label": label, "msg": msg.public()}));
-            }
+        if msg.kind == "voice"
+            && msg.text.is_none()
+            && let Some(f) = msg.file.clone()
+        {
+            let span = info_span!("hub.transcribe", file = f.as_str(), chars = Empty, error = Empty);
+            let text = match self.transcribe(Path::new(&f)).instrument(span.clone()).await {
+                Ok(t) if !t.is_empty() => {
+                    span.record("chars", t.len());
+                    t
+                }
+                Ok(_) => {
+                    span.record("error", "no speech recognised");
+                    "(inaudible)".into()
+                }
+                Err(e) => {
+                    span.record("error", e.to_string().as_str());
+                    log(&format!("transcribe failed {e}"));
+                    "(transcription failed)".into()
+                }
+            };
+            drop(span);
+            msg.text = Some(text.clone());
+            let (doc, label) = {
+                let mut st = self.st.lock().unwrap();
+                if let Some(m) = st.threads.get_mut(&tid).and_then(|t| t.msgs.iter_mut().find(|m| m.id == msg.id)) {
+                    m.text = Some(text);
+                }
+                self.save_locked(&st);
+                (st.threads[&tid].doc.clone(), st.labels[&tid].clone())
+            };
+            self.emit(json!({"type": "message", "doc": doc, "thread": tid, "label": label, "msg": msg.public()}));
         }
         let (did, text) = {
             let st = self.st.lock().unwrap();
@@ -774,7 +883,10 @@ impl Hub {
             if !th.anchor.is_empty() {
                 wher += &format!(", {}", one_line(&th.anchor, 100));
             }
-            let mut lines = vec![format!("[Reader] #{label} {}{wher}", if first { "new comment on " } else { "reply on " })];
+            let mut lines = vec![format!(
+                "[Reader] #{label} {}{wher}",
+                if first { "new comment on " } else { "reply on " }
+            )];
             // doc text may carry content the writing session ingested, so it is fenced as a quote, apart from the owner's words
             if first && !th.quote.is_empty() {
                 lines.push(String::new());
@@ -784,7 +896,10 @@ impl Hub {
             lines.push(String::new());
             match msg.kind.as_str() {
                 "voice" => {
-                    lines.push(format!("My comment (voice, {}s, transcribed):", msg.dur_ms.as_f64().unwrap_or(0.0) as i64 / 1000));
+                    lines.push(format!(
+                        "My comment (voice, {}s, transcribed):",
+                        msg.dur_ms.as_f64().unwrap_or(0.0) as i64 / 1000
+                    ));
                     lines.extend(quoted(&msg.text.clone().unwrap_or_default(), 2000));
                 }
                 "ink" => {
@@ -860,15 +975,42 @@ impl Hub {
         let version = {
             let mut st = self.st.lock().unwrap();
             let prev = st.docs.get(&did).cloned();
-            let pane = b.get("pane").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from).or(prev.as_ref().and_then(|p| p.pane.clone()));
-            let title = one_line(&b.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| title_of(&md, &src)), 200);
+            let pane = b
+                .get("pane")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or(prev.as_ref().and_then(|p| p.pane.clone()));
+            let title = one_line(
+                &b.get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| title_of(&md, &src)),
+                200,
+            );
             let version = prev.as_ref().map(|p| p.version).unwrap_or(0) + 1;
-            st.docs.insert(did.clone(), Doc { id: did.clone(), src, md, title, version, updated: now(), pane, settled: false });
+            st.docs.insert(
+                did.clone(),
+                Doc {
+                    id: did.clone(),
+                    src,
+                    md,
+                    title,
+                    version,
+                    updated: now(),
+                    pane,
+                    settled: false,
+                },
+            );
             self.save_locked(&st);
             version
         };
         let mut ev = json!({"type": "doc", "doc": did, "version": version});
-        let tref = b.get("thread").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).filter(|s| !s.is_empty() && s != "null");
+        let tref = b
+            .get("thread")
+            .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+            .filter(|s| !s.is_empty() && s != "null");
         let tid = tref.and_then(|r| Self::thread_by_ref(&self.st.lock().unwrap(), &r));
         if let Some(tid) = tid {
             let label = {
@@ -908,7 +1050,9 @@ impl Hub {
     pub fn device_allowed(&self, peer: &EndpointId) -> bool {
         let id = peer.to_string();
         let mut devs = self.devices.lock().unwrap();
-        let Some(d) = devs.iter_mut().find(|d| d.id == id) else { return false };
+        let Some(d) = devs.iter_mut().find(|d| d.id == id) else {
+            return false;
+        };
         let t = now();
         if t - d.last_seen > 30 {
             d.last_seen = t;
@@ -936,7 +1080,13 @@ impl Hub {
     fn revoke(&self, r: &str) -> Option<Device> {
         let removed = {
             let mut devs = self.devices.lock().unwrap();
-            let pos = devs.iter().position(|d| d.name == r || d.id == r || reader_core::parse_id(&d.id).map(|id| reader_core::fingerprint(&id) == r).unwrap_or(false))?;
+            let pos = devs.iter().position(|d| {
+                d.name == r
+                    || d.id == r
+                    || reader_core::parse_id(&d.id)
+                        .map(|id| reader_core::fingerprint(&id) == r)
+                        .unwrap_or(false)
+            })?;
             let d = devs.remove(pos);
             let snapshot = devs.clone();
             drop(devs);
@@ -971,7 +1121,10 @@ impl Hub {
             if !(16..=128).contains(&nonce.len()) || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
                 return (400, json!({"error": "nonce must be 16-128 hex characters"}));
             }
-            return (200, json!({"hub": self.key.public().to_string(), "sig": reader_core::sign_hello(&self.key, &nonce)}));
+            return (
+                200,
+                json!({"hub": self.key.public().to_string(), "sig": reader_core::sign_hello(&self.key, &nonce)}),
+            );
         }
         if r.via != Via::Socket {
             if !ct_eq(r.token, &self.token()) {
@@ -997,10 +1150,10 @@ impl Hub {
                     }
                 };
                 // the tablet only ever speaks as the reviewer
-                if r.via != Via::Socket {
-                    if let Some(o) = b.as_object_mut() {
-                        o.insert("author".into(), json!("me"));
-                    }
+                if r.via != Via::Socket
+                    && let Some(o) = b.as_object_mut()
+                {
+                    o.insert("author".into(), json!("me"));
                 }
                 self.post(path, b).await
             }
@@ -1035,7 +1188,10 @@ impl Hub {
                 cur.record("since", since);
                 let st = self.st.lock().unwrap();
                 // "open" is a one-shot command; replaying an old one would yank the tablet to that doc again
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
                 let evs: Vec<Value> = st
                     .events
                     .iter()
@@ -1050,19 +1206,27 @@ impl Hub {
             "/docs" => {
                 let st = self.st.lock().unwrap();
                 let mut docs: Vec<&Doc> = st.docs.values().collect();
-                docs.sort_by(|a, b| b.updated.cmp(&a.updated));
-                (200, json!({"docs": docs.iter().map(|d| Self::doc_summary(&st, d)).collect::<Vec<_>>()}))
+                docs.sort_by_key(|a| std::cmp::Reverse(a.updated));
+                (
+                    200,
+                    json!({"docs": docs.iter().map(|d| Self::doc_summary(&st, d)).collect::<Vec<_>>()}),
+                )
             }
             "/doc" => {
                 let st = self.st.lock().unwrap();
                 match q.get("id").and_then(|id| st.docs.get(id)) {
-                    Some(d) => (200, json!({"id": d.id, "title": d.title, "version": d.version, "md": d.md, "src": d.src, "updated": d.updated})),
+                    Some(d) => (
+                        200,
+                        json!({"id": d.id, "title": d.title, "version": d.version, "md": d.md, "src": d.src, "updated": d.updated}),
+                    ),
                     None => (404, json!({"error": "unknown doc"})),
                 }
             }
             "/doc/threads" => {
                 let st = self.st.lock().unwrap();
-                let Some(did) = q.get("id").filter(|id| st.docs.contains_key(*id)) else { return (404, json!({"error": "unknown doc"})) };
+                let Some(did) = q.get("id").filter(|id| st.docs.contains_key(*id)) else {
+                    return (404, json!({"error": "unknown doc"}));
+                };
                 let ths: Vec<Value> = st
                     .threads
                     .values()
@@ -1081,11 +1245,16 @@ impl Hub {
                     .filter(|(_, t)| did.is_none() || t.doc.as_ref() == did)
                     .map(|(k, t)| {
                         let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
-                        v["msgs"] = json!(t.msgs.iter().map(|m| {
-                            let mut p = m.public();
-                            p["file"] = json!(m.file);
-                            p
-                        }).collect::<Vec<_>>());
+                        v["msgs"] = json!(
+                            t.msgs
+                                .iter()
+                                .map(|m| {
+                                    let mut p = m.public();
+                                    p["file"] = json!(m.file);
+                                    p
+                                })
+                                .collect::<Vec<_>>()
+                        );
                         (k.clone(), v)
                     })
                     .collect();
@@ -1106,7 +1275,10 @@ impl Hub {
             "/messages" => {
                 let did = b.get("doc").and_then(|v| v.as_str()).unwrap_or("");
                 if !self.st.lock().unwrap().docs.contains_key(did) {
-                    return (404, json!({"error": format!("unknown doc {}", b.get("doc").cloned().unwrap_or(Value::Null))}));
+                    return (
+                        404,
+                        json!({"error": format!("unknown doc {}", b.get("doc").cloned().unwrap_or(Value::Null))}),
+                    );
                 }
                 let cur = Span::current();
                 cur.record("doc", did);
@@ -1125,7 +1297,10 @@ impl Hub {
                 (200, json!({"ok": true, "label": label}))
             }
             "/reply" => {
-                let r = b.get("thread").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+                let r = b
+                    .get("thread")
+                    .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default();
                 Span::current().record("label", r.as_str());
                 let Some(tid) = Self::thread_by_ref(&self.st.lock().unwrap(), &r) else {
                     return (404, json!({"error": format!("no thread {r}")}));
@@ -1135,10 +1310,20 @@ impl Hub {
                 (200, json!({"ok": true}))
             }
             "/update" => {
-                let r = b.get("thread").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+                let r = b
+                    .get("thread")
+                    .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default();
                 Span::current().record("label", r.as_str());
                 let code = self.handle_update(&r, b.get("op").and_then(|v| v.as_str())).await;
-                (code, if code == 200 { json!({}) } else { json!({"error": "unknown thread"}) })
+                (
+                    code,
+                    if code == 200 {
+                        json!({})
+                    } else {
+                        json!({"error": "unknown thread"})
+                    },
+                )
             }
             "/doc" => {
                 if b.get("src").and_then(|v| v.as_str()).unwrap_or("").is_empty() || b.get("md").is_none() {
@@ -1160,7 +1345,9 @@ impl Hub {
                     if Self::seen_op(&mut st, b.get("op").and_then(|v| v.as_str())) {
                         return (200, json!({"ok": true, "duplicate": true}));
                     }
-                    let Some(d) = st.docs.get_mut(&id) else { return (404, json!({"error": "unknown doc"})) };
+                    let Some(d) = st.docs.get_mut(&id) else {
+                        return (404, json!({"error": "unknown doc"}));
+                    };
                     d.settled = settled;
                     self.save_locked(&st);
                 }
@@ -1180,7 +1367,12 @@ impl Hub {
                         return (404, json!({"error": "unknown doc"}));
                     }
                     // labels stay so thread numbers are never reused
-                    let gone: Vec<String> = st.threads.iter().filter(|(_, t)| t.doc.as_deref() == Some(id.as_str())).map(|(k, _)| k.clone()).collect();
+                    let gone: Vec<String> = st
+                        .threads
+                        .iter()
+                        .filter(|(_, t)| t.doc.as_deref() == Some(id.as_str()))
+                        .map(|(k, _)| k.clone())
+                        .collect();
                     let mut files = vec![];
                     for tid in gone {
                         if let Some(t) = st.threads.remove(&tid) {
@@ -1211,7 +1403,12 @@ impl Hub {
                 }
                 let mut devs = self.devices.lock().unwrap();
                 devs.retain(|d| d.id != id);
-                devs.push(Device { name: name.into(), id: id.into(), added: now(), last_seen: 0 });
+                devs.push(Device {
+                    name: name.into(),
+                    id: id.into(),
+                    added: now(),
+                    last_seen: 0,
+                });
                 let snapshot = devs.clone();
                 drop(devs);
                 self.save_devices(&snapshot);
@@ -1233,10 +1430,10 @@ impl Hub {
                             continue;
                         }
                         seen.1.push_back(sid);
-                        if seen.1.len() > 20000 {
-                            if let Some(old) = seen.1.pop_front() {
-                                seen.0.remove(&old);
-                            }
+                        if seen.1.len() > 20000
+                            && let Some(old) = seen.1.pop_front()
+                        {
+                            seen.0.remove(&old);
                         }
                     }
                     sp["source"] = json!("tablet");
@@ -1257,19 +1454,35 @@ impl Hub {
     }
 
     pub async fn iroh_request(self: Arc<Self>, peer: EndpointId, req: Request) -> Response {
-        let span = request_span(&req.method, &req.path, "iroh", req.traceparent.as_deref().unwrap_or(""), &reader_core::fingerprint(&peer));
+        let span = request_span(
+            &req.method,
+            &req.path,
+            "iroh",
+            req.traceparent.as_deref().unwrap_or(""),
+            &reader_core::fingerprint(&peer),
+        );
         let (status, v) = if !self.device_allowed(&peer) {
             (401, json!({"error": "device not paired"}))
         } else {
             let body = req.body.as_deref().map(str::as_bytes);
-            self.dispatch(Req { method: &req.method, target: &req.path, has_origin: false, token: &req.token, json_body: true, body, via: Via::Iroh })
-                .instrument(span.clone())
-                .await
+            self.dispatch(Req {
+                method: &req.method,
+                target: &req.path,
+                has_origin: false,
+                token: &req.token,
+                json_body: true,
+                body,
+                via: Via::Iroh,
+            })
+            .instrument(span.clone())
+            .await
         };
         finish_request(&span, status, &v);
-        Response { status, body: v.to_string() }
+        Response {
+            status,
+            body: v.to_string(),
+        }
     }
-
 }
 
 pub fn finish_request(span: &Span, status: u16, v: &Value) {

@@ -1,6 +1,6 @@
 //! Identity keys and request framing shared by the hub and the tablet.
-use anyhow::{bail, Context, Result};
-use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
+use anyhow::{Context, Result, bail};
+use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -70,7 +70,9 @@ pub fn verify_hello(hub: &EndpointId, nonce: &str, sig_hex: &str) -> bool {
     else {
         return false;
     };
-    let Ok(arr) = <[u8; 64]>::try_from(bytes.as_slice()) else { return false };
+    let Ok(arr) = <[u8; 64]>::try_from(bytes.as_slice()) else {
+        return false;
+    };
     let msg = [HELLO, nonce.as_bytes()].concat();
     hub.verify(&msg, &iroh::Signature::from_bytes(&arr)).is_ok()
 }
@@ -122,7 +124,10 @@ pub async fn call(conn: &Connection, req: &Request) -> Result<Response> {
     }
     .await;
     match res {
-        Err(_) if closed_not_paired(conn) => Ok(Response { status: 401, body: r#"{"error":"device not paired"}"#.into() }),
+        Err(_) if closed_not_paired(conn) => Ok(Response {
+            status: 401,
+            body: r#"{"error":"device not paired"}"#.into(),
+        }),
         r => r,
     }
 }
@@ -144,7 +149,10 @@ where
         tokio::spawn(async move {
             let resp = match read_frame(&mut recv).await.and_then(|b| Ok(serde_json::from_slice::<Request>(&b)?)) {
                 Ok(req) => handler(peer, req).await,
-                Err(e) => Response { status: 400, body: e.to_string() },
+                Err(e) => Response {
+                    status: 400,
+                    body: e.to_string(),
+                },
             };
             if let Ok(bytes) = serde_json::to_vec(&resp) {
                 let _ = write_frame(&mut send, &bytes).await;
@@ -178,13 +186,24 @@ mod tests {
             while let Some(inc) = srv.accept().await {
                 if let Ok(conn) = inc.await {
                     tokio::spawn(serve(conn, |peer, req: Request| async move {
-                        Response { status: 200, body: format!("{} {} {}", fingerprint(&peer), req.method, req.path) }
+                        Response {
+                            status: 200,
+                            body: format!("{} {} {}", fingerprint(&peer), req.method, req.path),
+                        }
                     }));
                 }
             }
         });
         let conn = client.connect(addr, ALPN).await?;
-        let resp = call(&conn, &Request { method: "GET".into(), path: "/docs".into(), ..Default::default() }).await?;
+        let resp = call(
+            &conn,
+            &Request {
+                method: "GET".into(),
+                path: "/docs".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, format!("{} GET /docs", fingerprint(&client.id())));
         Ok(())

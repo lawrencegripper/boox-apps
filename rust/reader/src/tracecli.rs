@@ -7,8 +7,27 @@ use std::path::Path;
 use std::time::Duration;
 
 const SUMMARY_KEYS: &[&str] = &[
-    "method", "path", "transport", "peer", "status", "doc", "thread", "label", "kind", "reason", "decision", "events", "seq", "since",
-    "pane", "delivered", "device", "chars", "spans", "from", "to",
+    "method",
+    "path",
+    "transport",
+    "peer",
+    "status",
+    "doc",
+    "thread",
+    "label",
+    "kind",
+    "reason",
+    "decision",
+    "events",
+    "seq",
+    "since",
+    "pane",
+    "delivered",
+    "device",
+    "chars",
+    "spans",
+    "from",
+    "to",
 ];
 
 struct Paint(bool);
@@ -35,7 +54,12 @@ fn load(path: &Path) -> Vec<Value> {
     let mut out = vec![];
     for p in [path.with_extension("1.jsonl"), path.to_path_buf()] {
         if let Ok(f) = std::fs::File::open(&p) {
-            out.extend(BufReader::new(f).lines().map_while(|l| l.ok()).filter_map(|l| serde_json::from_str::<Value>(&l).ok()));
+            out.extend(
+                BufReader::new(f)
+                    .lines()
+                    .map_while(|l| l.ok())
+                    .filter_map(|l| serde_json::from_str::<Value>(&l).ok()),
+            );
         }
     }
     out.sort_by_key(start);
@@ -55,10 +79,22 @@ fn attr(s: &Value, k: &str) -> String {
 }
 
 fn line(s: &Value, depth: usize, p: &Paint) -> String {
-    let t = chrono::DateTime::from_timestamp_millis(start(s)).map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S%.3f").to_string()).unwrap_or_default();
+    let t = chrono::DateTime::from_timestamp_millis(start(s))
+        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S%.3f").to_string())
+        .unwrap_or_default();
     let dur = s["duration_ms"].as_f64().unwrap_or(0.0);
-    let dur = if dur >= 1000.0 { format!("{:.1}s", dur / 1000.0) } else if dur >= 10.0 { format!("{dur:.0}ms") } else { format!("{dur:.1}ms") };
-    let src = if s["source"] == "tablet" { p.cyan("tablet") } else { p.dim("hub   ") };
+    let dur = if dur >= 1000.0 {
+        format!("{:.1}s", dur / 1000.0)
+    } else if dur >= 10.0 {
+        format!("{dur:.0}ms")
+    } else {
+        format!("{dur:.1}ms")
+    };
+    let src = if s["source"] == "tablet" {
+        p.cyan("tablet")
+    } else {
+        p.dim("hub   ")
+    };
     let mut parts: Vec<String> = SUMMARY_KEYS
         .iter()
         .filter_map(|k| {
@@ -67,9 +103,20 @@ fn line(s: &Value, depth: usize, p: &Paint) -> String {
         })
         .collect();
     if let Some(n) = s["attrs"]["notes"].as_array().filter(|a| !a.is_empty()) {
-        parts.push(format!("notes={}", n.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ")));
+        parts.push(format!(
+            "notes={}",
+            n.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ")
+        ));
     }
-    let mut out = format!("{} {} {}{} {} {}", p.dim(&t), src, "  ".repeat(depth), p.bold(s["name"].as_str().unwrap_or("?")), p.dim(&dur), parts.join(" "));
+    let mut out = format!(
+        "{} {} {}{} {} {}",
+        p.dim(&t),
+        src,
+        "  ".repeat(depth),
+        p.bold(s["name"].as_str().unwrap_or("?")),
+        p.dim(&dur),
+        parts.join(" ")
+    );
     if s["status"] == "error" {
         out += &p.red(&format!(" ERROR {}", s["error"].as_str().unwrap_or("")));
     }
@@ -217,10 +264,10 @@ pub fn logs(path: &Path, args: &[String]) -> Result<()> {
         buf += &chunk;
         while let Some(i) = buf.find('\n') {
             let l: String = buf.drain(..=i).collect();
-            if let Ok(s) = serde_json::from_str::<Value>(l.trim()) {
-                if show(&s) {
-                    println!("{}", line(&s, 0, &p));
-                }
+            if let Ok(s) = serde_json::from_str::<Value>(l.trim())
+                && show(&s)
+            {
+                println!("{}", line(&s, 0, &p));
             }
         }
     }

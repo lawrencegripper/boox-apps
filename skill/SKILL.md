@@ -73,7 +73,7 @@ The detail is the top of the item's page on the tablet, rendered like a reader d
 | `reader todo ls [--all]` | Open items per page, then done in the last 7 days |
 | `reader todo done N` / `undo N` | Finish or reopen |
 | `reader todo move N <page>` / `due N <date\|none>` / `rm N` | Move, set a due date, remove |
-| `reader todo color N <blue\|green\|teal\|grey\|none>` | Category colour (a strip on the left edge of the line). Match the colours the owner already uses for that kind of item. |
+| `reader todo cat N <must\|nice\|home\|side\|none>` | Category, shown as a coloured strip on the left edge: must = work that has to happen (blue), nice = work nice-to-have (teal), home = personal (green), side = side projects and experiments (grey). `add --cat` sets it on creation. |
 | `reader todo show N` | Full record: detail, notes, and PNG paths of the line's handwriting (`ink`) and of its notes page (`notes_ink`) |
 
 - Add items when the owner asks, or when work in this session leaves a follow-up they agreed to.
@@ -81,7 +81,6 @@ The detail is the top of the item's page on the tablet, rendered like a reader d
 - Mark an item done only when the work is actually finished, and say so.
 - An item whose text is missing or wrong: `reader todo show N`, Read the PNG, and work from the handwriting.
 - The owner writes and draws on each item's page; `notes_ink` is a PNG of it. Read it before working on the item.
-- `[Reader] todo TN: handed to you from the tablet` means the owner wants help with that item. Work on it with them; finish with `reader todo done N`.
 
 ## Debugging
 

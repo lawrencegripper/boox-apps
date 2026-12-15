@@ -113,12 +113,6 @@ class NoteActivity : Activity() {
         button("‹ $pageTitle", bar) { finish() }
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         button("Undo", bar) { undo() }
-        button("To Claude", bar) {
-            flushNotes()
-            Todos.flushInk(d)
-            Todos.handoff(item)
-            status.text = "Sent to Claude with this page."
-        }
         button("Delete", bar) { flushNotes(); Todos.delete(item); finish() }
 
         val head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, (6 * d).toInt(), pad, (6 * d).toInt()) }
@@ -190,7 +184,7 @@ class NoteActivity : Activity() {
         }
         val line = listOfNotNull(if (it.n > 0) "T${it.n}" else null, pageTitle, "added ${fmt.format(java.util.Date(it.created))} ($age)", due,
             if (it.done) "done" else null, if (it.author == "claude") "added by Claude" else null, sync).joinToString(" · ")
-        val cat = it.color?.let { k -> Todos.COLORS[k]?.let { c -> k to c } }
+        val cat = it.color?.let { k -> Todos.COLORS[k]?.let { c -> (Todos.CATEGORY[k] ?: k) to c } }
         meta.text = if (cat == null) line else android.text.SpannableStringBuilder().apply {
             append("● ${cat.first}", android.text.style.ForegroundColorSpan(cat.second), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             append(" · ").append(line)

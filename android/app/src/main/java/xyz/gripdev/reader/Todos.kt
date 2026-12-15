@@ -52,7 +52,8 @@ fun drawInk(c: Canvas, s: TStroke, paint: Paint, dy: Float = 0f) {
 /** Todo lines and pages, kept as an append-only log on the tablet and synced through the hub outbox. */
 object Todos {
     // saturated so they survive Kaleido's colour filter, and kept apart from the age labels (orange, red) and Claude's purple
-    val COLORS = linkedMapOf("blue" to 0xFF0050FF.toInt(), "green" to 0xFF00A83A.toInt(), "teal" to 0xFF00AEC2.toInt(), "grey" to 0xFF808080.toInt())
+    val COLORS = linkedMapOf("blue" to 0xFF0050FF.toInt(), "teal" to 0xFF00AEC2.toInt(), "green" to 0xFF00A83A.toInt(), "grey" to 0xFF808080.toInt())
+    val CATEGORY = mapOf("blue" to "Must", "teal" to "Nice", "green" to "Home", "grey" to "Side")
 
     /** The category colour as a light wash behind a line. */
     fun tint(c: Int) = (c and 0x00FFFFFF) or 0x2E000000
@@ -108,6 +109,8 @@ object Todos {
     fun active(page: String) = items.values.filter { it.page == page && it.parent == null && !it.done && !it.deleted }.sortedBy { it.order }
 
     fun children(id: String) = items.values.filter { it.parent == id && !it.deleted }.sortedBy { it.created }
+
+    fun progress(id: String): Pair<Int, Int>? = children(id).takeIf { it.isNotEmpty() }?.let { c -> c.count { it.done } to c.size }
 
     fun done(page: String) = items.values.filter { it.page == page && it.parent == null && it.done && !it.deleted }.sortedByDescending { it.doneAt }
 
@@ -238,15 +241,6 @@ object Todos {
             }
         }
         if (dirty.isNotEmpty()) changed()
-    }
-
-    /** Runs after anything already queued through the Io thread, so a hand-off never overtakes its line's ink. */
-    fun handoff(item: TodoItem) {
-        item.status = "handing to Claude"
-        saveMeta(item)
-        val body = JSONObject().put("id", item.id)
-        Io.run { main.post { Hub.send("/todos/handoff", body) } }
-        changed()
     }
 
     private fun renderPng(strokes: List<TStroke>, d: Float, f: File) {

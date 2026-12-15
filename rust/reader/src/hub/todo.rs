@@ -90,7 +90,6 @@ pub struct TodoHub {
     list: Mutex<Todos>,
     reads: Semaphore,
     read_cmd: Option<Vec<String>>,
-    default_pane: Option<String>,
 }
 
 impl TodoHub {
@@ -103,10 +102,6 @@ impl TodoHub {
             list: Mutex::new(list),
             reads: Semaphore::new(2),
             read_cmd: cmd_setting("READER_TODO_READ", "todo_read"),
-            default_pane: std::env::var("READER_TODO_PANE")
-                .ok()
-                .or_else(|| config_value("todo_pane"))
-                .filter(|s| !s.trim().is_empty()),
         }
     }
 }
@@ -313,7 +308,6 @@ impl Hub {
 
     pub(super) async fn todo_post(self: &Arc<Self>, path: &str, b: Value) -> (u16, Value) {
         let s = |k: &str| b.get(k).and_then(|v| v.as_str()).map(String::from);
-        let op = s("op");
         match path {
             "/todos/upsert" => self.todo_upsert(&b).await,
             "/todos/add" => {
@@ -505,90 +499,8 @@ impl Hub {
                 }
                 (200, json!({"ok": true}))
             }
-            "/todos/handoff" => {
-                let id = s("id").unwrap_or_default();
-                let found = {
-                    let mut st = self.st.lock().unwrap();
-                    if Self::seen_op(&mut st, op.as_deref()) {
-                        return (200, json!({"ok": true, "duplicate": true}));
-                    }
-                    self.todo.list.lock().unwrap().items.get(&id).cloned()
-                };
-                let Some(it) = found else {
-                    return (404, json!({"error": "unknown todo"}));
-                };
-                let Some(pane) = it.pane.clone().or(self.todo.default_pane.clone()) else {
-                    return (409, json!({"error": "no session to hand to: set todo_pane"}));
-                };
-                let page = self
-                    .todo
-                    .list
-                    .lock()
-                    .unwrap()
-                    .pages
-                    .get(&it.page)
-                    .cloned()
-                    .unwrap_or_else(|| it.page.clone());
-                let days = (now_ms() - it.created) / 86_400_000;
-                let mut lines = vec![
-                    format!(
-                        "[Reader] todo T{}: handed to you from the tablet ({} page, {})",
-                        it.n,
-                        one_line(&page, 60),
-                        if days == 0 { "added today".into() } else { format!("{days}d old") }
-                    ),
-                    String::new(),
-                    "My to-do:".into(),
-                ];
-                lines.extend(quoted(it.text.as_deref().unwrap_or("(handwritten, not read yet)"), 600));
-                if let Some(f) = &it.ink {
-                    lines.push(format!("Handwriting: {f}"));
-                }
-                if let Some(d) = &it.due {
-                    lines.push(format!("Due {d}"));
-                }
-                if let Some(dt) = &it.detail {
-                    lines.push("Detail you wrote when adding it:".into());
-                    lines.extend(quoted(dt, 1500));
-                }
-                if let Some(f) = &it.notes_ink {
-                    lines.push(format!("My notes page for it (handwriting and drawings, read the image): {f}"));
-                }
-                if !it.notes.is_empty() {
-                    lines.push("Notes you added before:".into());
-                    for n in it.notes.iter().filter(|n| n.author == "claude") {
-                        lines.extend(quoted(&n.text, 600));
-                    }
-                }
-                lines.push(String::new());
-                lines.push(format!("Work on it with me. Notes for the tablet: reader todo note {} \"...\". When it is done: reader todo done {}. Follow-ups: reader todo add \"...\"", it.n, it.n));
-                let text = lines.join("\n");
-                self.set_todo_status(&id, "handing to claude");
-                let hub = self.clone();
-                let tp = crate::trace::traceparent_of(&Span::current());
-                let span = info_span!(parent: None, "hub.todo.handoff", traceparent = tp.as_str(), todo = id.as_str(), pane = pane.as_str(), delivered = Empty, error = Empty);
-                tokio::spawn(
-                    async move {
-                        let ok = hub.try_deliver(Some(pane), &text).await;
-                        Span::current().record("delivered", ok);
-                        hub.set_todo_status(&id, if ok { "with claude" } else { "not delivered" });
-                    }
-                    .instrument(span),
-                );
-                (200, json!({"ok": true}))
-            }
             _ => (404, json!({})),
         }
-    }
-
-    fn set_todo_status(&self, id: &str, status: &str) {
-        {
-            let mut t = self.todo.list.lock().unwrap();
-            let Some(it) = t.items.get_mut(id) else { return };
-            it.status = status.into();
-            self.save_todos(&t);
-        }
-        self.emit_todo(id);
     }
 
     async fn todo_upsert(self: &Arc<Self>, b: &Value) -> (u16, Value) {

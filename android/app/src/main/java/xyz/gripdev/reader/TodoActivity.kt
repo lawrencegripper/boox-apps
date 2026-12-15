@@ -86,6 +86,8 @@ class TodoActivity : Activity() {
         class Item(val item: TodoItem) : Row()
         object Blank : Row()
         object DoneHeader : Row()
+        object LaterHeader : Row()
+        class Later(val item: TodoItem) : Row()
         class Done(val item: TodoItem) : Row()
     }
 
@@ -99,6 +101,7 @@ class TodoActivity : Activity() {
     private val agePaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 19f * sp; typeface = Fonts.get(Family.ATKINSON, 700); textAlign = Paint.Align.RIGHT } }
     private val checkZone get() = 72 * d
     private val headPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 24f * sp; typeface = Fonts.get(Family.ATKINSON, 700) } }
+    private val catPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f * sp; typeface = Fonts.get(Family.ATKINSON, 700); textAlign = Paint.Align.CENTER; color = Color.WHITE } }
     private val badgePaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14f * sp; typeface = Fonts.get(Family.ATKINSON, 700); textAlign = Paint.Align.CENTER } }
     private val small by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14f * sp; color = 0xFF616161.toInt() } }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -202,13 +205,26 @@ class TodoActivity : Activity() {
         act.forEach { out += Row.Item(it) }
         val open = doneOpen(page)
         val doneRows = if (dn.isEmpty()) 0 else 1 + if (open) minOf(dn.size, 5) else 0
-        repeat(maxOf(3, visibleRows() - act.size - doneRows)) { out += Row.Blank }
+        val lt = if (page == "today") Todos.active("later") else emptyList()
+        val ltOpen = laterOpen()
+        val laterRows = if (lt.isEmpty()) 0 else 1 + if (ltOpen) minOf(lt.size, 5) else 0
+        repeat(maxOf(3, visibleRows() - act.size - doneRows - laterRows)) { out += Row.Blank }
+        if (lt.isNotEmpty()) { out += Row.LaterHeader; if (ltOpen) lt.forEach { out += Row.Later(it) } }
         if (dn.isNotEmpty()) { out += Row.DoneHeader; if (open) dn.forEach { out += Row.Done(it) } }
         return out
     }
 
     private val prefs by lazy { getSharedPreferences("todo", MODE_PRIVATE) }
     private fun doneOpen(p: String) = prefs.getBoolean("done_open_$p", false)
+    private fun laterOpen() = prefs.getBoolean("later_open_today", false)
+
+    private fun toggleLaterSection() {
+        val open = !laterOpen()
+        Trace.event("todo.later_section", "open" to open)
+        prefs.edit().putBoolean("later_open_today", open).apply()
+        flushPending()
+        fullRedraw("later section", force = true)
+    }
 
     private fun toggleDoneSection() {
         val open = !doneOpen(page)
@@ -229,11 +245,11 @@ class TodoActivity : Activity() {
         return if (stays) fresh.also { pendingRows.clear() } else rows
     }
 
-    private fun itemSig(it: TodoItem) = "${it.id}|${it.strokes.size}|${it.text}|${it.status}|${chip(it)}|${it.showsText()}|${it.due}|${it.n}|${it.hasNotes()}|${it.color}|${it.done}|${Todos.age(it).first}|${it.author}"
+    private fun itemSig(it: TodoItem) = "${it.id}|${it.strokes.size}|${it.text}|${it.status}|${chip(it)}|${it.showsText()}|${it.due}|${it.n}|${it.hasNotes()}|${it.color}|${it.done}|${Todos.age(it).first}|${it.author}|${Todos.progress(it.id)}"
 
     private fun layoutKey(rs: List<Row>) = buildString {
         append(page).append('/').append(scroll).append('/')
-        rs.forEach { r -> append(when (r) { is Row.Item -> r.item.id; is Row.Done -> "d" + r.item.id; Row.Blank -> "_"; Row.DoneHeader -> "#" }).append(',') }
+        rs.forEach { r -> append(when (r) { is Row.Item -> r.item.id; is Row.Done -> "d" + r.item.id; Row.Blank -> "_"; Row.DoneHeader -> "#"; Row.LaterHeader -> "L"; is Row.Later -> "l" + r.item.id }).append(',') }
         pendingRows.forEach { (a, id) -> append(a).append(':').append(id).append(';') }
     }
 
@@ -241,6 +257,8 @@ class TodoActivity : Activity() {
         is Row.Item -> itemSig(r.item)
         is Row.Done -> "d" + itemSig(r.item)
         Row.DoneHeader -> "#${Todos.done(page).size}${doneOpen(page)}"
+        Row.LaterHeader -> "L${Todos.active("later").size}${laterOpen()}"
+        is Row.Later -> "l" + itemSig(r.item)
         else -> "_"
     }
 
@@ -278,16 +296,19 @@ class TodoActivity : Activity() {
         c.drawLine(gutter - 8 * d, top + rowH - 1, w - 16 * d, top + rowH - 1, rule)
         when (r) {
             Row.Blank -> {}
-            Row.DoneHeader -> {
-                val label = "Done  ${Todos.done(page).size}  " + if (doneOpen(page)) "▾" else "▸"
-                headPaint.color = Color.BLACK
-                c.drawText(label, gutter, top + rowH * 0.62f, headPaint)
-                fill.color = Color.BLACK
-                c.drawRect(gutter - 8 * d, top + rowH - 2.5f * d, w - 16 * d, top + rowH, fill)
-            }
+            Row.DoneHeader -> sectionHeader(c, "Done  ${Todos.done(page).size}  " + if (doneOpen(page)) "▾" else "▸", top, w)
+            Row.LaterHeader -> sectionHeader(c, "Later  ${Todos.active("later").size}  " + if (laterOpen()) "▾" else "▸", top, w)
             is Row.Item -> drawItem(c, r.item, top, mid, w, done = false)
+            is Row.Later -> drawItem(c, r.item, top, mid, w, done = false)
             is Row.Done -> drawItem(c, r.item, top, mid, w, done = true)
         }
+    }
+
+    private fun sectionHeader(c: Canvas, label: String, top: Float, w: Float) {
+        headPaint.color = Color.BLACK
+        c.drawText(label, gutter, top + rowH * 0.62f, headPaint)
+        fill.color = Color.BLACK
+        c.drawRect(gutter - 8 * d, top + rowH - 2.5f * d, w - 16 * d, top + rowH, fill)
     }
 
     private fun drawItem(c: Canvas, it: TodoItem, top: Float, mid: Float, w: Float, done: Boolean) {
@@ -303,6 +324,16 @@ class TodoActivity : Activity() {
             c.drawText(age, right, mid + agePaint.textSize * 0.36f, agePaint)
             right -= agePaint.measureText(age) + 12 * d
         }
+        Todos.progress(it.id)?.let { (n, total) ->
+            val complete = n == total
+            val pct = "${n * 100 / total}%"
+            agePaint.color = if (complete) GREEN else Color.BLACK
+            c.drawText(pct, right, mid + agePaint.textSize * 0.36f, agePaint)
+            right -= agePaint.measureText(pct) + 12 * d
+            val y = top + rowH - 7 * d
+            fill.color = 0xFFDADADA.toInt(); c.drawRect(gutter, y, w - 18 * d, y + 3 * d, fill)
+            fill.color = if (complete) GREEN else Color.BLACK; c.drawRect(gutter, y, gutter + (w - 18 * d - gutter) * n / total, y + 3 * d, fill)
+        }
         if (it.author == "claude") {
             // text stays black; a small badge marks lines Claude added
             val r = 11 * d
@@ -315,6 +346,7 @@ class TodoActivity : Activity() {
             it.strokes.forEach { s -> drawInk(c, s, ink, top) }
         }
         val meta = buildList {
+            it.color?.let { k -> Todos.CATEGORY[k] }?.let { add(it) }
             if (it.hasNotes()) add("▤ notes")
             if (it.n > 0) add("T${it.n}")
             it.due?.let { due -> add("due ${shortDate(due)}") }
@@ -339,9 +371,6 @@ class TodoActivity : Activity() {
     }
 
     private fun chip(it: TodoItem): String? = when {
-        it.status == "with claude" -> "with Claude"
-        it.status == "handing to Claude" -> "to Claude…"
-        it.status == "not delivered" -> "not delivered"
         it.strokes.isEmpty() -> null
         it.sentRev < it.inkRev -> if (Hub.online) "sending" else "queued"
         it.status == "unreadable" -> "can't read"
@@ -599,6 +628,7 @@ class TodoActivity : Activity() {
                 val dx = e.x - s.x; val dy = e.y - s.y
                 when {
                     !fingerMoved && rows.getOrNull(rowAt(s.y)) === Row.DoneHeader -> toggleDoneSection()
+                    !fingerMoved && rows.getOrNull(rowAt(s.y)) === Row.LaterHeader -> toggleLaterSection()
                     !fingerMoved -> itemAt(s.y)?.let { item -> if (s.x < checkZone) toggleDone(item) else openNotes(item) }
                     abs(dx) > 100 * d && abs(dx) > abs(dy) -> {
                         val ps = Todos.allPages()
@@ -622,6 +652,7 @@ class TodoActivity : Activity() {
     private fun itemAt(y: Float): TodoItem? = when (val r = rows.getOrNull(rowAt(y))) {
         is Row.Item -> r.item
         is Row.Done -> r.item
+        is Row.Later -> r.item
         else -> pendingRows[rowAt(y)]?.let { Todos.items[it] }
     }
 
@@ -633,7 +664,7 @@ class TodoActivity : Activity() {
 
     // --- radial menu: stays open after the long press; tap a choice, tap outside or the centre to close ---
 
-    private val options = listOf("Today", "Later", "Someday", "Done", "Claude", "Open", "Ink", "Delete")
+    private val options = listOf("Today", "Later", "Someday", "Done", "Open", "Ink", "Delete")
     private val swatches = Todos.COLORS.keys.toList() + "none"
     private val slice get() = 360.0 / options.size
     private val radius get() = 195 * d
@@ -678,6 +709,7 @@ class TodoActivity : Activity() {
             line.color = Color.BLACK; line.strokeWidth = 2 * d
             c.drawCircle(p.x, p.y, swatchR, line)
             if (colour == null) c.drawLine(p.x - swatchR * 0.7f, p.y + swatchR * 0.7f, p.x + swatchR * 0.7f, p.y - swatchR * 0.7f, line)
+            Todos.CATEGORY[k]?.takeIf { k != (m.item.color ?: "none") }?.let { name -> c.drawText(name, p.x, p.y + catPaint.textSize * 0.36f, catPaint) }
             if (k == (m.item.color ?: "none")) {
                 line.strokeWidth = 5 * d
                 c.drawCircle(p.x, p.y, swatchR + 7 * d, line)
@@ -704,7 +736,6 @@ class TodoActivity : Activity() {
             val a = Math.toRadians(-90.0 + slice * i)
             p.color = when {
                 option == "Done" -> GREEN
-                option == "Claude" -> PURPLE
                 option == "Delete" -> RED
                 option == "Ink" && m.item.strokes.isEmpty() -> 0xFF9E9E9E.toInt()
                 option.lowercase() == m.item.page && !m.item.done -> 0xFF9E9E9E.toInt()
@@ -735,7 +766,6 @@ class TodoActivity : Activity() {
         when (choice) {
             "Today", "Later", "Someday" -> choice.lowercase().let { p -> if (it.page != p || it.done) Todos.move(it, p) }
             "Done" -> Todos.setDone(it, !it.done)
-            "Claude" -> { Todos.flushInk(d); Todos.handoff(it) }
             "Ink" -> Todos.setShowInk(it, !it.showInk)
             "Delete" -> { Todos.delete(it); showUndo() }
             "Open" -> { fullRedraw("menu", force = true); openNotes(it); return }

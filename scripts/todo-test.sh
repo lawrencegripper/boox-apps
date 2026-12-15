@@ -8,7 +8,7 @@ unset TMUX_PANE READER_PANE
 export REX_BLOCK=block:test-fake
 printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$1" "$2" >> "%s/delivered.log"\n' "$READER_STATE" > "$READER_STATE/deliver.sh"
 chmod +x "$READER_STATE/deliver.sh"
-export READER_DELIVER="$READER_STATE/deliver.sh" READER_DELIVER_CHECK=true READER_TODO_PANE=block:test-fake-default
+export READER_DELIVER="$READER_STATE/deliver.sh" READER_DELIVER_CHECK=true
 export READER_TODO_READ="sh -c 'sleep 0.2; echo \"  Buy milk  \"'"
 $R serve >/dev/null
 trap '$R stop >/dev/null' EXIT
@@ -52,15 +52,6 @@ echo "--- brain-dump page title"
 curl -s "${H[@]}" -X POST -d '{"id":"i3","page":"p123","page_title":"Dump 15 Dec","created":3000,"updated":3000}' $U/todos/upsert >/dev/null
 curl -s "${H[@]}" $U/todos | jq -c '.pages'
 
-echo "--- handoff delivers a quoted prompt to the item pane"
-curl -s "${H[@]}" -X POST -d '{"id":"i1","op":"h1"}' $U/todos/handoff; echo
-curl -s "${H[@]}" -X POST -d '{"id":"i1","op":"h1"}' $U/todos/handoff; echo " (same op again)"
-ID2=$($R todo show 2 | jq -r .id)
-curl -s "${H[@]}" -X POST -d "{\"id\":\"$ID2\",\"op\":\"h3\"}" $U/todos/handoff >/dev/null
-for i in $(seq 1 20); do [ "$(grep -c "^block:" $READER_STATE/delivered.log 2>/dev/null)" = 2 ] && break; sleep 0.2; done
-sed "s#$READER_STATE#\$STATE#" $READER_STATE/delivered.log
-$R todo show 2 | jq -c '{status}'
-
 echo "--- events carry todos"
 curl -s "${H[@]}" "$U/events?since=0" | jq -c '[.events[] | select(.type=="todo") | .todo.n] | unique'
 
@@ -74,13 +65,11 @@ jq -n --arg p "$PNG" '{id:"i1",notes_rev:2,png_b64:$p}' | curl -s "${H[@]}" -X P
 jq -n --arg p "$PNG" '{id:"i1",notes_rev:1,png_b64:$p}' | curl -s "${H[@]}" -X POST --data-binary @- $U/todos/notes >/dev/null
 $R todo show 1 | jq -c '{notes_rev, notes: [.notes[].text], notes_ink: (.notes_ink | split("/") | last)}'
 curl -s "${H[@]}" $U/todos | jq -c '.todos[] | select(.id=="i1") | {has_notes_ink, notes_ink}'
-: > $READER_STATE/delivered.log
-curl -s "${H[@]}" -X POST -d '{"id":"i1","op":"h9"}' $U/todos/handoff >/dev/null
-for i in $(seq 1 20); do [ -s $READER_STATE/delivered.log ] && break; sleep 0.2; done
-sed "s#$READER_STATE#\$STATE#" $READER_STATE/delivered.log
 
 echo "--- category colours"
 $R todo color 2 blue
+$R todo cat 2 nice
+$R todo ls | grep -c "(nice)"
 $R todo color 2 pink 2>&1 | tail -1
 curl -s "${H[@]}" -X POST -d "{\"id\":\"i3\",\"page\":\"p123\",\"color\":\"teal\",\"updated\":$(( $(date +%s) * 1000 + 6000 ))}" $U/todos/upsert >/dev/null
 curl -s -o /dev/null -w "tablet bad colour: %{http_code}\n" "${H[@]}" -X POST -d '{"id":"i3","page":"p123","color":"red"}' $U/todos/upsert

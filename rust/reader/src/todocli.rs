@@ -2,7 +2,7 @@ use crate::{api_ok, ensure, pane};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-const USAGE: &str = "reader todo ls [--all] | add \"title\" --detail - | --detail-file <md> [--page today|later|someday] [--due YYYY-MM-DD] | detail <N> - | --file <md> | done <N> | undo <N> | move <N> <page> | due <N> <YYYY-MM-DD|none> | note <N> \"text\" | sub <N> \"text\" | color <N> <blue|green|teal|grey|none> | show <N> | rm <N>";
+const USAGE: &str = "reader todo ls [--all] | add \"title\" --detail - | --detail-file <md> [--page today|later|someday] [--due YYYY-MM-DD] [--cat must|nice|home|side] | detail <N> - | --file <md> | done <N> | undo <N> | move <N> <page> | due <N> <YYYY-MM-DD|none> | note <N> \"text\" | sub <N> \"text\" | cat <N> <must|nice|home|side|none> | show <N> | rm <N>";
 
 /// Markdown from stdin (`-`) or a file.
 fn read_detail(src: &str, file: bool) -> Result<String> {
@@ -52,7 +52,7 @@ fn line(t: &Value) -> String {
         age(t["created"].as_i64().unwrap_or(0))
     );
     if let Some(c) = t["color"].as_str() {
-        s += &format!(" ({c})");
+        s += &format!(" ({})", category_name(c));
     }
     if let Some(d) = t["due"].as_str() {
         s += &format!(" due {d}");
@@ -67,6 +67,25 @@ fn line(t: &Value) -> String {
         s += " by Claude";
     }
     s
+}
+
+const CATEGORIES: [(&str, &str); 4] = [("must", "blue"), ("nice", "teal"), ("home", "green"), ("side", "grey")];
+
+/// Category name or its colour; "none" clears it.
+fn category(c: &str) -> Result<&'static str> {
+    let c = c.to_lowercase();
+    if c == "none" {
+        return Ok("");
+    }
+    CATEGORIES
+        .iter()
+        .find(|(name, col)| *name == c || *col == c)
+        .map(|(_, col)| *col)
+        .with_context(|| format!("category must be must, nice, home, side or none, got {c}"))
+}
+
+fn category_name(colour: &str) -> &str {
+    CATEGORIES.iter().find(|(_, col)| *col == colour).map_or(colour, |(name, _)| name)
 }
 
 fn ls(args: &[String]) -> Result<()> {
@@ -92,9 +111,13 @@ fn ls(args: &[String]) -> Result<()> {
         }
         println!("{title}");
         for t in open {
-            println!("{}", line(t));
             let mut subs: Vec<&Value> = todos.iter().filter(|s| s["parent"] == t["id"]).collect();
             subs.sort_by_key(|s| s["created"].as_i64().unwrap_or(0));
+            let done = subs.iter().filter(|s| s["done"].as_bool().unwrap_or(false)).count();
+            match subs.len() {
+                0 => println!("{}", line(t)),
+                n => println!("{} {done}/{n} ({}%)", line(t), done * 100 / n),
+            }
             subs.iter().for_each(|s| println!("    {}", line(s)));
         }
     }
@@ -138,8 +161,12 @@ pub fn todo(args: &[String]) -> Result<()> {
             if let Some(dt) = &detail {
                 body["detail"] = json!(dt);
             }
+            let cat = flag(rest, "--cat").or(flag(rest, "--color")).map(category).transpose()?;
             let v = api_ok("POST", "/todos/add", Some(&body))?;
             println!("added T{}", v["n"]);
+            if let Some(c) = cat {
+                set(&v["n"].to_string(), json!({"color": c}))?;
+            }
             if detail.is_none() {
                 eprintln!("{}", DETAIL_HINT.replace(" N ", &format!(" {} ", v["n"])));
             }
@@ -162,10 +189,10 @@ pub fn todo(args: &[String]) -> Result<()> {
             set(n()?, json!({"due": if d == "none" { "" } else { d.as_str() }}))?;
             println!("{} due {d}", n()?);
         }
-        "color" | "colour" => {
+        "cat" | "color" | "colour" => {
             let c = rest.get(1).context(USAGE)?;
-            set(n()?, json!({"color": if c == "none" { "" } else { c.as_str() }}))?;
-            println!("{} colour {c}", n()?);
+            set(n()?, json!({"color": category(c)?}))?;
+            println!("{} category {c}", n()?);
         }
         "detail" => {
             let r = n()?;

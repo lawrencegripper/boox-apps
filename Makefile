@@ -5,8 +5,9 @@ APK := out/reader.apk
 PKG := xyz.gripdev.reader
 
 TUNNEL_SO := android/app/src/main/jniLibs/arm64-v8a/libreader_android.so
+NDK_VERSION := 27.2.12479018
 
-.PHONY: help hub-build build-host tunnel build install run logs screenshot hub hub-stop hub-restart hub-log status trace test-hub test-iroh open reverse clean
+.PHONY: help check ci ci-setup hub-build build-host tunnel build install run logs screenshot hub hub-stop hub-restart hub-log status trace test-hub test-iroh open reverse clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -72,6 +73,17 @@ open: $(READER) ## Open a doc on the tablet: make open DOC=path/to/doc.md
 
 reverse: ## Re-link the tablet to the hub over USB
 	adb reverse tcp:$${READER_PORT:-8787} tcp:$${READER_PORT:-8787}
+
+check: ## Rust fmt, clippy and tests, then lint the sample doc
+	cd rust && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+	$(MAKE) hub-build
+	$(READER) lint samples/showcase.md
+
+ci-setup: ## Add the Android SDK packages, NDK and cargo-ndk a fresh runner lacks
+	yes | "$$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "ndk;$(NDK_VERSION)" >/dev/null
+	command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+
+ci: check build ## What CI runs: check, then the APK
 
 clean: ## Remove local build output
 	rm -rf out

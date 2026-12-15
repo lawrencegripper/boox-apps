@@ -14,6 +14,8 @@ use tokio::sync::{watch, Notify};
 use tracing::field::Empty;
 use tracing::{info_span, Instrument, Span};
 
+mod todo;
+
 pub const HANDY: &str = "/Applications/Handy.app/Contents/MacOS/handy";
 
 /// `key = "value"` lines from ~/.config/reader/config.toml; flat keys only.
@@ -174,6 +176,7 @@ pub struct Hub {
     dirty: Notify,
     key: SecretKey,
     seen_spans: Mutex<(std::collections::HashSet<String>, std::collections::VecDeque<String>)>,
+    todo: todo::TodoHub,
 }
 
 /// One span per API call, whichever transport it came in on.
@@ -270,7 +273,7 @@ pub struct Req<'a> {
 }
 
 fn local_only(method: &str, path: &str) -> bool {
-    path.starts_with("/devices") || path == "/reply" || path == "/threads" || (method == "POST" && path == "/doc")
+    path.starts_with("/devices") || path == "/todos/add" || path == "/todos/note" || path == "/todos/local" || path == "/reply" || path == "/threads" || (method == "POST" && path == "/doc")
 }
 
 /// One line of untrusted text: no control characters or line breaks, capped.
@@ -356,6 +359,7 @@ impl Hub {
             dirty: Notify::new(),
             key,
             seen_spans: Mutex::new(Default::default()),
+            todo: todo::TodoHub::load(dir),
         }))
     }
 
@@ -1087,6 +1091,7 @@ impl Hub {
                     .collect();
                 (200, json!({"threads": ths, "labels": st.labels, "undelivered": st.undelivered}))
             }
+            p if p.starts_with("/todos") => self.todo_get(p).await,
             "/devices" => {
                 let devs = self.devices.lock().unwrap().clone();
                 (200, json!({"devices": devs}))
@@ -1097,6 +1102,7 @@ impl Hub {
 
     async fn post(self: &Arc<Self>, path: &str, b: Value) -> (u16, Value) {
         match path {
+            p if p.starts_with("/todos/") => self.todo_post(p, b).await,
             "/messages" => {
                 let did = b.get("doc").and_then(|v| v.as_str()).unwrap_or("");
                 if !self.st.lock().unwrap().docs.contains_key(did) {

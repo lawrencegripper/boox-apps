@@ -6,7 +6,7 @@ PKG := xyz.gripdev.reader
 
 TUNNEL_SO := android/app/src/main/jniLibs/arm64-v8a/libreader_android.so
 
-.PHONY: help hub-build build-host tunnel build install run logs screenshot hub hub-stop hub-restart hub-log status trace test-hub test-iroh open reverse clean
+.PHONY: help hub-build build-host tunnel build install run run-todo logs screenshot hub hub-stop hub-restart hub-log status trace test-hub test-todo test-iroh open reverse clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -29,7 +29,10 @@ install: build ## Build, install over adb and launch
 
 run: ## Launch the app on the tablet
 	adb shell am force-stop $(PKG)
-	adb shell monkey -p $(PKG) -c android.intent.category.LAUNCHER 1 >/dev/null
+	adb shell am start -n $(PKG)/.LibraryActivity >/dev/null
+
+run-todo: ## Launch the todo app on the tablet
+	adb shell am start -n $(PKG)/.TodoActivity >/dev/null
 
 logs: ## Follow the app's logcat
 	adb logcat --pid="$$(adb shell pidof $(PKG))"
@@ -63,6 +66,9 @@ trace: $(READER) ## Recent traces across tablet and hub: make trace [T=#N|doc|tr
 
 test-hub: hub-build ## Hub contract tests on a scratch port
 	READER_BIN=$(CURDIR)/$(READER) scripts/hub-test.sh
+
+test-todo: hub-build ## Todo contract tests on a scratch port
+	READER_BIN=$(CURDIR)/$(READER) scripts/todo-test.sh
 
 test-iroh: hub-build ## Pairing and auth over iroh on a scratch port
 	scripts/iroh-test.sh $(CURDIR)/$(READER)

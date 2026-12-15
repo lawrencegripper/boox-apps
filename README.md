@@ -70,6 +70,8 @@ The hub runs these commands, read from `~/.config/reader/config.toml` when it st
 | `deliver` | pane id, prompt text | Types the prompt into the Claude Code session in that pane. Without it, comments stay queued in the hub. |
 | `deliver_check` | pane id | Exit 0 if the pane is running Claude Code (if it prints JSON, it must name a `claude` agent). Prompts stay queued while it fails, so nothing is pasted into a plain shell. No check when unset. |
 | `transcribe` | path to a 16 kHz mono WAV | Prints the transcript on stdout. Default: Handy, if installed. |
+| `todo_read` | path to a PNG of one handwritten todo line | Prints the words on stdout (`?` if illegible). Default: `claude -p` with a small model, if the `claude` CLI is on `PATH`. |
+| `todo_pane` | (a pane id, not a command) | Where "To Claude" on the Todo app sends lines that no session added. |
 
 `reader open`/`push` record the pane they run in: `READER_PANE` if set, otherwise `REX_BLOCK` or `TMUX_PANE`.
 
@@ -104,6 +106,8 @@ transcribe = "whisper-cli -m ~/models/ggml-base.en.bin -nt -np -f"
 ## Use
 
 In a Claude Code session: `/reader open path/to/doc.md`, or ask Claude to "send this to the reader". `reader open` and `reader push` lint the doc against `skill/WRITING.md` first (`reader lint` runs the same checks alone); errors block unless `--force`. See [`skill/SKILL.md`](skill/SKILL.md) for the commands and [`skill/WRITING.md`](skill/WRITING.md) for page widths, charts, images and colour. `make help` lists the dev tasks.
+
+The same APK adds a second launcher entry, **Todo**: handwritten lists on ruled pages (Today, Later, Someday, and new pages for brain dumps). Each written line becomes an item on the tablet straight away, offline included; the hub reads the handwriting into text when the tablet next connects. Strike a line through with the pen to finish it, hold a line for a radial menu (move, done, details, hand to Claude). Claude manages the same list with `reader todo` (see the skill).
 
 ## Security model
 

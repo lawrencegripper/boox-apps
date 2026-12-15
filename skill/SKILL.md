@@ -1,7 +1,7 @@
 ---
 name: reader
-description: Open a markdown doc on the Boox review app for pen and voice review, and answer the comments that come back. Use when asked to "send to the reader", "open on the tablet", "reader this", or to review a doc on the Boox app. Also handles incoming `[Reader] #N` prompts.
-argument-hint: "open <doc.md> | push <doc.md> [--thread N] | reply <N> \"text\" | status | pair | devices | revoke <name>"
+description: Open a markdown doc on the Boox review app for pen and voice review, and answer the comments that come back. Use when asked to "send to the reader", "open on the tablet", "reader this", or to review a doc on the Boox app. Also handles incoming `[Reader] #N` prompts, the owner's handwritten todo list (`reader todo`), and `[Reader] todo TN` hand-offs.
+argument-hint: "open <doc.md> | push <doc.md> [--thread N] | reply <N> \"text\" | todo ls|add|done | status | pair | devices | revoke <name>"
 ---
 
 ## What it is
@@ -39,6 +39,49 @@ Read `WRITING.md` in this skill before writing a doc for the tablet: column widt
 ## Update document
 
 The prompt says which thread and which file. Edit the source markdown to reflect what was agreed in that thread, then run `reader push <src> --thread N`. Only change what the thread agreed. The tablet shows the new text with a red bar beside each changed block and `#N` in the gutter.
+
+## Todos
+
+The Todo app on the tablet holds the owner's to-do lists. Pages: `today`, `later`, `someday`, plus brain-dump pages (`p…`). Handwritten lines are read into text by the hub; items are numbered `T1`, `T2`, …
+
+Every todo Claude adds must have a detail, written as markdown on stdin:
+
+```sh
+reader todo add "Review the retry PR" --page today --detail - <<'EOF'
+## What
+The retry change for the sync client, PR #123 on branch `fix/retry`.
+
+## Why
+Blocks the release: without it the client gives up after one failed request.
+
+## Where
+This session (`$REX_BLOCK`), PR #123, notes in `docs/retry.md`.
+
+## Next step for you
+Read the two comments on `client.rs` and approve, or say what to change.
+EOF
+```
+
+The detail is the top of the item's page on the tablet, rendered like a reader doc. It must say what the item is, why it matters or what it blocks, where it lives (session or block, PR, branch, doc), and the owner's next step. The one-line title shows on the list; keep it short.
+
+| Command | Does |
+|---|---|
+| `reader todo add "title" --detail - \| --detail-file <md> [--page later] [--due YYYY-MM-DD]` | Add an item with its detail. This session is recorded as its owner. |
+| `reader todo detail N - \| --file <md>` | Replace the detail (markdown on stdin, or a file) |
+| `reader todo note N "text"` | A short dated follow-up, shown under the detail |
+| `reader todo sub N "text"` | Add a subtask on item N's page (its own number; `done`/`undo`/`rm` work on it). Break multi-step items into subtasks. |
+| `reader todo ls [--all]` | Open items per page, then done in the last 7 days |
+| `reader todo done N` / `undo N` | Finish or reopen |
+| `reader todo move N <page>` / `due N <date\|none>` / `rm N` | Move, set a due date, remove |
+| `reader todo color N <blue\|green\|teal\|grey\|none>` | Category colour (a strip on the left edge of the line). Match the colours the owner already uses for that kind of item. |
+| `reader todo show N` | Full record: detail, notes, and PNG paths of the line's handwriting (`ink`) and of its notes page (`notes_ink`) |
+
+- Add items when the owner asks, or when work in this session leaves a follow-up they agreed to.
+- Use `note` for short updates later (progress, a link, a changed plan), not instead of the detail.
+- Mark an item done only when the work is actually finished, and say so.
+- An item whose text is missing or wrong: `reader todo show N`, Read the PNG, and work from the handwriting.
+- The owner writes and draws on each item's page; `notes_ink` is a PNG of it. Read it before working on the item.
+- `[Reader] todo TN: handed to you from the tablet` means the owner wants help with that item. Work on it with them; finish with `reader todo done N`.
 
 ## Debugging
 

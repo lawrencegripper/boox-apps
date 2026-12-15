@@ -34,6 +34,23 @@
             android:launchMode="singleTop"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".TodoActivity"
+            android:label="Todo"
+            android:exported="true"
+            android:taskAffinity="xyz.gripdev.reader.todo"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".NoteActivity"
+            android:taskAffinity="xyz.gripdev.reader.todo"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".ThreadActivity" android:screenOrientation="portrait" android:configChanges="orientation|screenSize|keyboardHidden" />
     </application>
 </manifest>

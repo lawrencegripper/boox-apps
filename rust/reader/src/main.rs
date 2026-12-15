@@ -2,6 +2,7 @@ mod assets;
 mod hub;
 mod lint;
 mod trace;
+mod todocli;
 mod tracecli;
 
 use anyhow::{bail, Context, Result};
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "reader serve | stop | open <doc.md> [--force] | push <doc.md> [--thread N] [--force] | lint <doc.md> | reply <N> \"text\" | settle <doc> | unsettle <doc> | delete <doc> | status | trace [trace_id|#N|doc] [--all] | logs [-f] [--since 10m] [--grep text] | pair | devices | revoke <name|id> | id";
+const USAGE: &str = "reader serve | stop | open <doc.md> [--force] | push <doc.md> [--thread N] [--force] | lint <doc.md> | reply <N> \"text\" | settle <doc> | unsettle <doc> | delete <doc> | status | trace [trace_id|#N|doc] [--all] | logs [-f] [--since 10m] [--grep text] | todo ls|add|done|undo|move|due|show|rm | pair | devices | revoke <name|id> | id";
 const APP_DIR: &str = "/sdcard/Android/data/xyz.gripdev.reader/files";
 
 fn state_dir() -> PathBuf {
@@ -369,6 +370,7 @@ async fn run() -> Result<()> {
     let hub = Hub::load(&dir)?;
     let port = port();
     hub.resume_forwards();
+    hub.resume_todo_reads();
     tokio::spawn(hub.clone().retry_undelivered());
     tokio::spawn(hub.clone().flush_loop());
     {
@@ -472,6 +474,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         "status" => status(),
+        "todo" => todocli::todo(rest),
         "trace" => tracecli::trace(&trace::file_path(&state_dir()), rest),
         "logs" => tracecli::logs(&trace::file_path(&state_dir()), rest),
         "pair" => pair(),

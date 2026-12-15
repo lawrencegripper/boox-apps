@@ -196,6 +196,8 @@ object Hub {
         enqueue("/update", JSONObject().put("thread", thread.label ?: thread.id))
     }
 
+    fun send(path: String, body: JSONObject, tp: String? = Trace.current()?.traceparent) = enqueue(path, body, tp)
+
     // the item is on disk before this returns, so a kill right after "sent" in the UI loses nothing
     private fun enqueue(path: String, body: JSONObject, tp: String? = Trace.current()?.traceparent) {
         val oid = java.util.UUID.randomUUID().toString()
@@ -436,6 +438,7 @@ object Hub {
             fetch.forEach { fetchDoc(it, null) }
             onHub.forEach { fetchThreads(it) }
         }
+        kotlin.concurrent.thread(isDaemon = true) { runCatching { Todos.pull(http("GET", "/todos", null, 15000)) } }
     }
 
     private fun docOf(item: JSONObject): String {
@@ -520,6 +523,7 @@ object Hub {
                 if (m.getString("author") == "claude") docs[t.doc]?.settled = false
             }
             "status" -> threads[ev.getString("thread")]?.status = ev.getString("status")
+            "todo" -> Todos.merge(ev.getJSONObject("todo"))
             "doc" -> {
                 val label = ev.optString("label").ifEmpty { null }
                 ev.optString("thread").takeIf { it.isNotEmpty() }?.let { threads[it]?.status = "updated" }

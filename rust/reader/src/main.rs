@@ -1,8 +1,8 @@
 mod assets;
 mod hub;
 mod lint;
-mod trace;
 mod todocli;
+mod trace;
 mod tracecli;
 
 use anyhow::{Context, Result, bail};

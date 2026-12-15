@@ -300,7 +300,13 @@ pub struct Req<'a> {
 }
 
 fn local_only(method: &str, path: &str) -> bool {
-    path.starts_with("/devices") || path == "/todos/add" || path == "/todos/note" || path == "/todos/local" || path == "/reply" || path == "/threads" || (method == "POST" && path == "/doc")
+    path.starts_with("/devices")
+        || path == "/todos/add"
+        || path == "/todos/note"
+        || path == "/todos/local"
+        || path == "/reply"
+        || path == "/threads"
+        || (method == "POST" && path == "/doc")
 }
 
 /// One line of untrusted text: no control characters or line breaks, capped.

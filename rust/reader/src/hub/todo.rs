@@ -95,12 +95,18 @@ pub struct TodoHub {
 
 impl TodoHub {
     pub fn load(dir: &Path) -> TodoHub {
-        let list = std::fs::read_to_string(dir.join("todos.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let list = std::fs::read_to_string(dir.join("todos.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         TodoHub {
             list: Mutex::new(list),
             reads: Semaphore::new(2),
             read_cmd: cmd_setting("READER_TODO_READ", "todo_read"),
-            default_pane: std::env::var("READER_TODO_PANE").ok().or_else(|| config_value("todo_pane")).filter(|s| !s.trim().is_empty()),
+            default_pane: std::env::var("READER_TODO_PANE")
+                .ok()
+                .or_else(|| config_value("todo_pane"))
+                .filter(|s| !s.trim().is_empty()),
         }
     }
 }
@@ -139,16 +145,19 @@ const READ_PROMPT: &str = "The image at the path below is one handwritten line f
 
 impl Hub {
     fn save_todos(&self, t: &Todos) {
-        if let Ok(s) = serde_json::to_string(t) {
-            if let Err(e) = write_private(&self.dir.join("todos.json"), &s) {
-                log(&format!("todos.json write failed: {e}"));
-            }
+        if let Ok(s) = serde_json::to_string(t)
+            && let Err(e) = write_private(&self.dir.join("todos.json"), &s)
+        {
+            log(&format!("todos.json write failed: {e}"));
         }
     }
 
     fn todo_ref(t: &Todos, r: &str) -> Option<String> {
         let num = r.trim_start_matches(['T', 't', '#']);
-        t.items.iter().find(|(id, it)| id.as_str() == r || num.parse::<u64>().is_ok_and(|n| n == it.n)).map(|(id, _)| id.clone())
+        t.items
+            .iter()
+            .find(|(id, it)| id.as_str() == r || num.parse::<u64>().is_ok_and(|n| n == it.n))
+            .map(|(id, _)| id.clone())
     }
 
     fn emit_todo(&self, id: &str) {
@@ -163,7 +172,11 @@ impl Hub {
     pub fn resume_todo_reads(self: &Arc<Self>) {
         let pending: Vec<(String, u64, String)> = {
             let t = self.todo.list.lock().unwrap();
-            t.items.values().filter(|i| !i.deleted && i.read_rev < i.ink_rev).filter_map(|i| Some((i.id.clone(), i.ink_rev, i.ink.clone()?))).collect()
+            t.items
+                .values()
+                .filter(|i| !i.deleted && i.read_rev < i.ink_rev)
+                .filter_map(|i| Some((i.id.clone(), i.ink_rev, i.ink.clone()?)))
+                .collect()
         };
         for (id, rev, f) in pending {
             let span = info_span!(parent: None, "hub.todo.read", todo = id.as_str(), rev, resumed = true, chars = Empty, error = Empty);
@@ -177,15 +190,33 @@ impl Hub {
             v.push(png.to_string());
             return Some(v);
         }
-        let on_path = std::env::var("PATH").unwrap_or_default().split(':').any(|d| Path::new(d).join("claude").is_file());
+        let on_path = std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .any(|d| Path::new(d).join("claude").is_file());
         on_path.then(|| {
-            vec!["claude".into(), "-p".into(), format!("{READ_PROMPT}\n\n{png}"), "--model".into(), "haiku".into(), "--allowedTools".into(), "Read".into()]
+            vec![
+                "claude".into(),
+                "-p".into(),
+                format!("{READ_PROMPT}\n\n{png}"),
+                "--model".into(),
+                "haiku".into(),
+                "--allowedTools".into(),
+                "Read".into(),
+            ]
         })
     }
 
     async fn read_ink(self: Arc<Self>, id: String, rev: u64, png: String) {
         let _permit = self.todo.reads.acquire().await;
-        let still_wanted = self.todo.list.lock().unwrap().items.get(&id).is_some_and(|i| i.ink_rev == rev && !i.deleted);
+        let still_wanted = self
+            .todo
+            .list
+            .lock()
+            .unwrap()
+            .items
+            .get(&id)
+            .is_some_and(|i| i.ink_rev == rev && !i.deleted);
         if !still_wanted {
             return;
         }
@@ -210,13 +241,30 @@ impl Hub {
                 match tokio::time::timeout(Duration::from_secs(180), cmd.output()).await {
                     Ok(Ok(out)) if out.status.success() => {
                         let raw = String::from_utf8_lossy(&out.stdout);
-                        let line = raw.lines().rev().map(|l| one_line(l, 300)).find(|l| !l.is_empty()).unwrap_or_default();
+                        let line = raw
+                            .lines()
+                            .rev()
+                            .map(|l| one_line(l, 300))
+                            .find(|l| !l.is_empty())
+                            .unwrap_or_default();
                         let line = line.trim_matches(['"', '\'']).to_string();
                         span.record("chars", line.len());
-                        if line.is_empty() || line == "?" { (None, "unreadable") } else { (Some(line), "") }
+                        if line.is_empty() || line == "?" {
+                            (None, "unreadable")
+                        } else {
+                            (Some(line), "")
+                        }
                     }
                     Ok(Ok(out)) => {
-                        span.record("error", format!("reader exited {}: {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>()).as_str());
+                        span.record(
+                            "error",
+                            format!(
+                                "reader exited {}: {}",
+                                out.status,
+                                String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>()
+                            )
+                            .as_str(),
+                        );
                         (None, "unread")
                     }
                     Ok(Err(e)) => {
@@ -232,7 +280,9 @@ impl Hub {
         };
         {
             let mut t = self.todo.list.lock().unwrap();
-            let Some(it) = t.items.get_mut(&id).filter(|i| i.ink_rev == rev) else { return };
+            let Some(it) = t.items.get_mut(&id).filter(|i| i.ink_rev == rev) else {
+                return;
+            };
             if text.is_some() || it.text.is_none() {
                 it.text = text.or(it.text.take());
             }
@@ -250,7 +300,12 @@ impl Hub {
         if path != "/todos" && !full {
             return (404, json!({}));
         }
-        let items: Vec<Value> = t.items.values().filter(|i| !i.deleted).map(|i| if full { i.local(&t.pages) } else { i.public(&t.pages) }).collect();
+        let items: Vec<Value> = t
+            .items
+            .values()
+            .filter(|i| !i.deleted)
+            .map(|i| if full { i.local(&t.pages) } else { i.public(&t.pages) })
+            .collect();
         let pages: Vec<Value> = t.pages.iter().map(|(id, title)| json!({"id": id, "title": title})).collect();
         Span::current().record("events", items.len());
         (200, json!({"todos": items, "pages": pages}))
@@ -274,7 +329,9 @@ impl Hub {
                     None => None,
                     Some(r) => {
                         let t = self.todo.list.lock().unwrap();
-                        let Some(pid) = Self::todo_ref(&t, &r) else { return (404, json!({"error": format!("no todo {r}")})) };
+                        let Some(pid) = Self::todo_ref(&t, &r) else {
+                            return (404, json!({"error": format!("no todo {r}")}));
+                        };
                         page = t.items[&pid].page.clone();
                         Some(pid)
                     }
@@ -289,11 +346,32 @@ impl Hub {
                     t.next += 1;
                     let n = t.next;
                     let ts = now_ms();
-                    t.items.insert(id.clone(), Todo {
-                        id: id.clone(), n, page, text: Some(text), ink: None, ink_rev: 0, read_rev: 0, author: "claude".into(), created: ts, updated: ts,
-                        done: false, done_at: None, done_by: None, due: s("due"), pane: s("pane").filter(|p| !p.is_empty()), status: String::new(), deleted: false,
-                        detail_at: if detail.is_some() { ts } else { 0 }, detail, parent, ..Default::default()
-                    });
+                    t.items.insert(
+                        id.clone(),
+                        Todo {
+                            id: id.clone(),
+                            n,
+                            page,
+                            text: Some(text),
+                            ink: None,
+                            ink_rev: 0,
+                            read_rev: 0,
+                            author: "claude".into(),
+                            created: ts,
+                            updated: ts,
+                            done: false,
+                            done_at: None,
+                            done_by: None,
+                            due: s("due"),
+                            pane: s("pane").filter(|p| !p.is_empty()),
+                            status: String::new(),
+                            deleted: false,
+                            detail_at: if detail.is_some() { ts } else { 0 },
+                            detail,
+                            parent,
+                            ..Default::default()
+                        },
+                    );
                     self.save_todos(&t);
                     n
                 };
@@ -302,7 +380,10 @@ impl Hub {
                 (200, json!({"id": id, "n": n}))
             }
             "/todos/set" => {
-                let r = b.get("ref").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+                let r = b
+                    .get("ref")
+                    .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default();
                 let by = s("author").unwrap_or_else(|| "claude".into());
                 if let Some(p) = s("page").filter(|p| !valid_page(p)) {
                     return (400, json!({"error": format!("unknown page {p}")}));
@@ -311,11 +392,16 @@ impl Hub {
                     return (400, json!({"error": format!("due must be YYYY-MM-DD, got {d}")}));
                 }
                 if let Some(c) = s("color").filter(|c| !valid_color(c)) {
-                    return (400, json!({"error": format!("color must be one of {} or none, got {c}", COLORS.join(", "))}));
+                    return (
+                        400,
+                        json!({"error": format!("color must be one of {} or none, got {c}", COLORS.join(", "))}),
+                    );
                 }
                 let id = {
                     let mut t = self.todo.list.lock().unwrap();
-                    let Some(id) = Self::todo_ref(&t, &r) else { return (404, json!({"error": format!("no todo {r}")})) };
+                    let Some(id) = Self::todo_ref(&t, &r) else {
+                        return (404, json!({"error": format!("no todo {r}")}));
+                    };
                     let it = t.items.get_mut(&id).unwrap();
                     if let Some(done) = b.get("done").and_then(|v| v.as_bool()) {
                         it.done = done;
@@ -350,16 +436,31 @@ impl Hub {
                 (200, json!({"ok": true, "id": id}))
             }
             "/todos/note" => {
-                let r = b.get("ref").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-                let text: String = s("text").unwrap_or_default().chars().take(4000).collect::<String>().trim().to_string();
+                let r = b
+                    .get("ref")
+                    .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default();
+                let text: String = s("text")
+                    .unwrap_or_default()
+                    .chars()
+                    .take(4000)
+                    .collect::<String>()
+                    .trim()
+                    .to_string();
                 if text.is_empty() {
                     return (400, json!({"error": "text required"}));
                 }
                 let id = {
                     let mut t = self.todo.list.lock().unwrap();
-                    let Some(id) = Self::todo_ref(&t, &r) else { return (404, json!({"error": format!("no todo {r}")})) };
+                    let Some(id) = Self::todo_ref(&t, &r) else {
+                        return (404, json!({"error": format!("no todo {r}")}));
+                    };
                     let it = t.items.get_mut(&id).unwrap();
-                    it.notes.push(Note { author: "claude".into(), text, at: now_ms() });
+                    it.notes.push(Note {
+                        author: "claude".into(),
+                        text,
+                        at: now_ms(),
+                    });
                     self.save_todos(&t);
                     id
                 };
@@ -369,14 +470,20 @@ impl Hub {
             "/todos/notes" => {
                 let id = s("id").unwrap_or_default();
                 let rev = b.get("notes_rev").and_then(|v| v.as_u64()).unwrap_or(0);
-                let Some(png) = b.get("png_b64").and_then(|v| v.as_str()).and_then(|x| base64::engine::general_purpose::STANDARD.decode(x).ok()) else {
+                let Some(png) = b
+                    .get("png_b64")
+                    .and_then(|v| v.as_str())
+                    .and_then(|x| base64::engine::general_purpose::STANDARD.decode(x).ok())
+                else {
                     return (400, json!({"error": "png required"}));
                 };
                 Span::current().record("thread", id.as_str());
                 let dir = self.files.join("todo");
                 let changed = {
                     let mut t = self.todo.list.lock().unwrap();
-                    let Some(it) = t.items.get_mut(&id) else { return (404, json!({"error": "unknown todo"})) };
+                    let Some(it) = t.items.get_mut(&id) else {
+                        return (404, json!({"error": "unknown todo"}));
+                    };
                     if rev <= it.notes_rev {
                         false
                     } else {
@@ -407,13 +514,32 @@ impl Hub {
                     }
                     self.todo.list.lock().unwrap().items.get(&id).cloned()
                 };
-                let Some(it) = found else { return (404, json!({"error": "unknown todo"})) };
+                let Some(it) = found else {
+                    return (404, json!({"error": "unknown todo"}));
+                };
                 let Some(pane) = it.pane.clone().or(self.todo.default_pane.clone()) else {
                     return (409, json!({"error": "no session to hand to: set todo_pane"}));
                 };
-                let page = self.todo.list.lock().unwrap().pages.get(&it.page).cloned().unwrap_or_else(|| it.page.clone());
+                let page = self
+                    .todo
+                    .list
+                    .lock()
+                    .unwrap()
+                    .pages
+                    .get(&it.page)
+                    .cloned()
+                    .unwrap_or_else(|| it.page.clone());
                 let days = (now_ms() - it.created) / 86_400_000;
-                let mut lines = vec![format!("[Reader] todo T{}: handed to you from the tablet ({} page, {})", it.n, one_line(&page, 60), if days == 0 { "added today".into() } else { format!("{days}d old") }), String::new(), "My to-do:".into()];
+                let mut lines = vec![
+                    format!(
+                        "[Reader] todo T{}: handed to you from the tablet ({} page, {})",
+                        it.n,
+                        one_line(&page, 60),
+                        if days == 0 { "added today".into() } else { format!("{days}d old") }
+                    ),
+                    String::new(),
+                    "My to-do:".into(),
+                ];
                 lines.extend(quoted(it.text.as_deref().unwrap_or("(handwritten, not read yet)"), 600));
                 if let Some(f) = &it.ink {
                     lines.push(format!("Handwriting: {f}"));
@@ -482,7 +608,10 @@ impl Hub {
             return (400, json!({"error": format!("bad color {c}")}));
         }
         Span::current().record("thread", id.as_str());
-        let png = b.get("png_b64").and_then(|v| v.as_str()).and_then(|x| base64::engine::general_purpose::STANDARD.decode(x).ok());
+        let png = b
+            .get("png_b64")
+            .and_then(|v| v.as_str())
+            .and_then(|x| base64::engine::general_purpose::STANDARD.decode(x).ok());
         let ink_rev = b.get("ink_rev").and_then(|v| v.as_u64()).unwrap_or(0);
         let updated = b.get("updated").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
         let dir = self.files.join("todo");
@@ -495,11 +624,29 @@ impl Hub {
             if !t.items.contains_key(&id) {
                 t.next += 1;
                 let n = t.next;
-                t.items.insert(id.clone(), Todo {
-                    id: id.clone(), n, page: page.clone(), text: None, ink: None, ink_rev: 0, read_rev: 0, author: "me".into(),
-                    created: b.get("created").and_then(|v| v.as_i64()).unwrap_or_else(now_ms), updated: 0, done: false, done_at: None, done_by: None,
-                    due: None, pane: None, status: String::new(), deleted: false, ..Default::default()
-                });
+                t.items.insert(
+                    id.clone(),
+                    Todo {
+                        id: id.clone(),
+                        n,
+                        page: page.clone(),
+                        text: None,
+                        ink: None,
+                        ink_rev: 0,
+                        read_rev: 0,
+                        author: "me".into(),
+                        created: b.get("created").and_then(|v| v.as_i64()).unwrap_or_else(now_ms),
+                        updated: 0,
+                        done: false,
+                        done_at: None,
+                        done_by: None,
+                        due: None,
+                        pane: None,
+                        status: String::new(),
+                        deleted: false,
+                        ..Default::default()
+                    },
+                );
             }
             let it = t.items.get_mut(&id).unwrap();
             let mut changed = false;
@@ -555,7 +702,8 @@ impl Hub {
         Span::current().record("label", n);
         if let Some((rev, f)) = read {
             let tp = crate::trace::traceparent_of(&Span::current());
-            let span = info_span!(parent: None, "hub.todo.read", traceparent = tp.as_str(), todo = id.as_str(), rev, chars = Empty, error = Empty);
+            let span =
+                info_span!(parent: None, "hub.todo.read", traceparent = tp.as_str(), todo = id.as_str(), rev, chars = Empty, error = Empty);
             tokio::spawn(self.clone().read_ink(id.clone(), rev, f).instrument(span));
         }
         if changed {
@@ -581,10 +729,29 @@ mod tests {
     fn refs_by_number_or_id() {
         let mut t = Todos::default();
         for (id, n) in [("ia", 1), ("ib", 12)] {
-            t.items.insert(id.into(), Todo {
-                id: id.into(), n, page: "today".into(), text: None, ink: None, ink_rev: 0, read_rev: 0, author: "me".into(), created: 0, updated: 0,
-                done: false, done_at: None, done_by: None, due: None, pane: None, status: String::new(), deleted: false, ..Default::default()
-            });
+            t.items.insert(
+                id.into(),
+                Todo {
+                    id: id.into(),
+                    n,
+                    page: "today".into(),
+                    text: None,
+                    ink: None,
+                    ink_rev: 0,
+                    read_rev: 0,
+                    author: "me".into(),
+                    created: 0,
+                    updated: 0,
+                    done: false,
+                    done_at: None,
+                    done_by: None,
+                    due: None,
+                    pane: None,
+                    status: String::new(),
+                    deleted: false,
+                    ..Default::default()
+                },
+            );
         }
         assert_eq!(Hub::todo_ref(&t, "T12").as_deref(), Some("ib"));
         assert_eq!(Hub::todo_ref(&t, "1").as_deref(), Some("ia"));

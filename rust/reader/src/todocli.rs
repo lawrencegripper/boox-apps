@@ -1,6 +1,6 @@
 use crate::{api_ok, ensure, pane};
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
 
 const USAGE: &str = "reader todo ls [--all] | add \"title\" --detail - | --detail-file <md> [--page today|later|someday] [--due YYYY-MM-DD] | detail <N> - | --file <md> | done <N> | undo <N> | move <N> <page> | due <N> <YYYY-MM-DD|none> | note <N> \"text\" | sub <N> \"text\" | color <N> <blue|green|teal|grey|none> | show <N> | rm <N>";
 
@@ -20,7 +20,10 @@ fn read_detail(src: &str, file: bool) -> Result<String> {
 const DETAIL_HINT: &str = "hint: give every todo a detail the owner can read on the tablet: what it is, why it matters or what it blocks, where (session, PR, branch, doc) and their next step. Add it with: reader todo detail N - <<'EOF' ... EOF";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 fn age(ms: i64) -> String {
@@ -30,10 +33,24 @@ fn age(ms: i64) -> String {
 
 fn line(t: &Value) -> String {
     let text = t["text"].as_str().map(String::from).unwrap_or_else(|| {
-        if t["status"] == "unreadable" { "(handwriting, unreadable)".into() } else { "(handwriting, not read yet)".into() }
+        if t["status"] == "unreadable" {
+            "(handwriting, unreadable)".into()
+        } else {
+            "(handwriting, not read yet)".into()
+        }
     });
-    let mark = if t["done"].as_bool().unwrap_or(false) { "✓" } else if t["author"] == "claude" { "●" } else { "✎" };
-    let mut s = format!("  T{:<4} {mark} {text}  [{}]", t["n"].as_u64().unwrap_or(0),age(t["created"].as_i64().unwrap_or(0)));
+    let mark = if t["done"].as_bool().unwrap_or(false) {
+        "✓"
+    } else if t["author"] == "claude" {
+        "●"
+    } else {
+        "✎"
+    };
+    let mut s = format!(
+        "  T{:<4} {mark} {text}  [{}]",
+        t["n"].as_u64().unwrap_or(0),
+        age(t["created"].as_i64().unwrap_or(0))
+    );
     if let Some(c) = t["color"].as_str() {
         s += &format!(" ({c})");
     }
@@ -56,13 +73,19 @@ fn ls(args: &[String]) -> Result<()> {
     let v = api_ok("GET", "/todos/local", None)?;
     let all = args.iter().any(|a| a == "--all");
     let todos = v["todos"].as_array().cloned().unwrap_or_default();
-    let mut pages: Vec<(String, String)> = ["today", "later", "someday"].iter().map(|p| (p.to_string(), p[..1].to_uppercase() + &p[1..])).collect();
+    let mut pages: Vec<(String, String)> = ["today", "later", "someday"]
+        .iter()
+        .map(|p| (p.to_string(), p[..1].to_uppercase() + &p[1..]))
+        .collect();
     for p in v["pages"].as_array().cloned().unwrap_or_default() {
         pages.push((p["id"].as_str().unwrap_or("").into(), p["title"].as_str().unwrap_or("Page").into()));
     }
     let week = chrono::Utc::now().timestamp_millis() - 7 * 86_400_000;
     for (id, title) in &pages {
-        let mut open: Vec<&Value> = todos.iter().filter(|t| t["page"] == id.as_str() && t["parent"].is_null() && !t["done"].as_bool().unwrap_or(false)).collect();
+        let mut open: Vec<&Value> = todos
+            .iter()
+            .filter(|t| t["page"] == id.as_str() && t["parent"].is_null() && !t["done"].as_bool().unwrap_or(false))
+            .collect();
         open.sort_by_key(|t| t["created"].as_i64().unwrap_or(0));
         if open.is_empty() && id.starts_with('p') {
             continue;
@@ -75,7 +98,10 @@ fn ls(args: &[String]) -> Result<()> {
             subs.iter().for_each(|s| println!("    {}", line(s)));
         }
     }
-    let mut done: Vec<&Value> = todos.iter().filter(|t| t["parent"].is_null() && t["done"].as_bool().unwrap_or(false) && (all || t["done_at"].as_i64().unwrap_or(0) > week)).collect();
+    let mut done: Vec<&Value> = todos
+        .iter()
+        .filter(|t| t["parent"].is_null() && t["done"].as_bool().unwrap_or(false) && (all || t["done_at"].as_i64().unwrap_or(0) > week))
+        .collect();
     done.sort_by_key(|t| -t["done_at"].as_i64().unwrap_or(0));
     if !done.is_empty() {
         println!("Done{}", if all { "" } else { " (last 7 days, --all for more)" });
@@ -169,7 +195,14 @@ pub fn todo(args: &[String]) -> Result<()> {
             let r = n()?;
             let num = r.trim_start_matches(['T', 't', '#']).to_string();
             let v = api_ok("GET", "/todos/local", None)?;
-            let t = v["todos"].as_array().and_then(|a| a.iter().find(|t| t["id"] == r || t["n"].to_string() == num).cloned()).with_context(|| format!("no todo {r}"))?;
+            let t = v["todos"]
+                .as_array()
+                .and_then(|a| {
+                    a.iter()
+                        .find(|t| t["id"] == r || (t["n"].as_u64().is_some() && t["n"].as_u64() == num.parse().ok()))
+                        .cloned()
+                })
+                .with_context(|| format!("no todo {r}"))?;
             println!("{}", serde_json::to_string_pretty(&t)?);
         }
         _ => bail!("{USAGE}"),

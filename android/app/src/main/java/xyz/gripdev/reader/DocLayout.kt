@@ -14,7 +14,7 @@ import android.text.TextPaint
 import android.util.Base64
 import android.text.style.MetricAffectingSpan
 
-enum class Kind { H1, H2, PARA, BULLET, CODE, TABLE, IMAGE, CHART, DETAILS }
+enum class Kind { H1, H2, H3, PARA, BULLET, CODE, TABLE, IMAGE, CHART, DETAILS }
 
 private const val FIELD = "\u0000"
 private val SUMMARY = Regex("""<summary>(.*?)</summary>""", RegexOption.DOT_MATCHES_ALL)
@@ -129,7 +129,7 @@ class DocLayout(
         while (i < list.size && i < stopBefore) {
             val b = list[i]
             val leaving = if (i > from) (list[i - 1].folds.size - b.folds.size) else 0
-            val gap = when (b.kind) { Kind.H1, Kind.H2 -> body.textSize * 1.3f; Kind.BULLET -> body.textSize * 0.25f; else -> body.textSize * 0.7f } + maxOf(leaving, 0) * pad * 2.5f
+            val gap = when (b.kind) { Kind.H1, Kind.H2, Kind.H3 -> body.textSize * 1.3f; Kind.BULLET -> body.textSize * 0.25f; else -> body.textSize * 0.7f } + maxOf(leaving, 0) * pad * 2.5f
             val keep = if (b.open) minOf(list.getOrNull(i + 1)?.height?.toFloat() ?: 0f, body.textSize * 3) else 0f
             if (y > topY && y + gap + b.height + keep > bottomY) break
             b.page = page
@@ -192,7 +192,7 @@ class DocLayout(
         blocks.firstOrNull { it.kind == Kind.DETAILS && it.page == page && y in it.top..it.bottom.toFloat() && x in left..left + textWidthOf(page) }
 
     private fun layoutFor(k: Kind, t: String, styled: CharSequence? = null): StaticLayout {
-        val paint = when (k) { Kind.H1 -> h1; Kind.H2 -> h2; Kind.CODE -> fitCode(t); else -> body }
+        val paint = when (k) { Kind.H1 -> h1; Kind.H2, Kind.H3 -> h2; Kind.CODE -> fitCode(t); else -> body }
         val text = styled ?: if (k == Kind.CODE) t else inline(t)
         val w = if (k == Kind.BULLET) textWidth - (body.textSize * 1.2f).toInt() else textWidth
         return StaticLayout.Builder.obtain(text, 0, text.length, paint, w)
@@ -372,6 +372,10 @@ class DocLayout(
 
     private fun plain(s: String) = s.replace("**", "").replace("`", "")
 
+    fun contents(): List<Block> = blocks.filter { (it.kind == Kind.H1 || it.kind == Kind.H2) && it.depth == 0 && it.change != Change.DELETED }
+
+    fun headingText(b: Block) = plain(b.text)
+
     fun blocksIn(page: Int, top: Float, bottom: Float): List<Block> =
         blocks.filter { it.page == page && it.bottom >= top && it.top <= bottom }.ifEmpty { listOfNotNull(blockAt(page, (top + bottom) / 2)) }
 
@@ -423,7 +427,8 @@ class DocLayout(
                         while (i < lines.size && lines[i].startsWith("|")) buf += lines[i++]
                         out += Kind.TABLE to buf.filterNot { it.matches(Regex("""^\|[-:| ]+\|$""")) }.joinToString("\n")
                     }
-                    l.startsWith("## ") || l.startsWith("### ") -> { out += Kind.H2 to l.trimStart('#', ' '); i++ }
+                    l.startsWith("## ") -> { out += Kind.H2 to l.removePrefix("## "); i++ }
+                    l.startsWith("### ") -> { out += Kind.H3 to l.removePrefix("### "); i++ }
                     l.startsWith("# ") -> { out += Kind.H1 to l.removePrefix("# "); i++ }
                     l.isBlank() -> i++
                     l.startsWith("- ") || Regex("""^\d+\. """).containsMatchIn(l) -> {

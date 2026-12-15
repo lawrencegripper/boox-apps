@@ -29,7 +29,9 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.data.note.TouchPoint
@@ -52,6 +54,7 @@ class MainActivity : Activity() {
     private lateinit var surface: SurfaceView
     private lateinit var status: TextView
     private lateinit var pageBtn: Button
+    private var backPage: Int? = null
     private lateinit var talkBtn: Button
 
     private var touchHelper: TouchHelper? = null
@@ -196,6 +199,7 @@ class MainActivity : Activity() {
         btn("Prev") { turn(-1) }
         pageBtn = btn("1/1") { requestRedraw("refresh button", gc = true) }
         btn("Next") { turn(1) }
+        btn("Contents", 1.3f) { openContents() }
         btn("Undo") { undo() }
         btn("Diagram", 1.3f) { openDiagram() }
         btn("Aa") { openSettings() }
@@ -300,6 +304,88 @@ class MainActivity : Activity() {
         dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         dlg.window?.setLayout((surface.width * 0.7f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         dlg.setOnDismissListener { updateLabels(); requestRedraw("settings closed", gc = true) }
+        dlg.show()
+    }
+
+    private fun jumpTo(p: Int) {
+        val n = doc?.pageCount ?: return
+        val np = p.coerceIn(0, n - 1)
+        if (np == page) return
+        sendPendingInk(redraw = false)
+        backPage = page
+        page = np
+        savePage()
+        updateLabels()
+        requestRedraw("jump")
+    }
+
+    private fun openContents() {
+        if (diagram) return
+        val dl = doc ?: return
+        touchHelper?.setRawDrawingEnabled(false)
+        val dlg = android.app.Dialog(this)
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val pad = (20 * d).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply { setColor(Color.WHITE); setStroke((2 * d).toInt(), Color.BLACK); cornerRadius = 10 * d }
+        }
+        fun go(p: Int) { dlg.dismiss(); jumpTo(p) }
+        fun button(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label; isAllCaps = false; textSize = 18f; setTextColor(Color.BLACK); stateListAnimator = null; maxLines = 1
+            background = GradientDrawable().apply { setColor(Color.WHITE); setStroke((1.5f * d).toInt(), Color.BLACK); cornerRadius = 6 * d }
+            setOnClickListener { onClick() }
+        }
+        fun cell(w: Float) = LinearLayout.LayoutParams(0, (56 * d).toInt(), w).apply { setMargins((4 * d).toInt(), 0, (4 * d).toInt(), 0) }
+        box.addView(LinearLayout(this).apply {
+            addView(button("Start") { go(0) }, cell(1f))
+            addView(button("End") { go(dl.pageCount - 1) }, cell(1f))
+            backPage?.let { b -> addView(button("Back to page ${b + 1}") { go(b) }, cell(1.6f)) }
+        })
+        val field = EditText(this).apply {
+            hint = "Page (1 to ${dl.pageCount})"; textSize = 18f; setTextColor(Color.BLACK); setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
+        }
+        fun goField() { field.text.toString().toIntOrNull()?.let { go(it - 1) } }
+        field.setOnEditorActionListener { _, _, _ -> goField(); true }
+        box.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(0, pad / 2, 0, pad / 2)
+            addView(field, cell(1.6f))
+            addView(button("Go") { goField() }, cell(1f))
+        })
+        val heads = dl.contents()
+        val current = heads.lastOrNull { it.page <= page }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var currentRow: View? = null
+        if (heads.isEmpty()) list.addView(TextView(this).apply { text = "This document has no headings."; textSize = 18f; setTextColor(Color.BLACK) })
+        for (h in heads) {
+            val here = h === current
+            val part = h.kind == Kind.H1
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(if (part) (8 * d).toInt() else (32 * d).toInt(), (10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt())
+                setBackgroundColor(if (here) Color.BLACK else Color.WHITE)
+                val fg = if (here) Color.WHITE else Color.BLACK
+                addView(TextView(this@MainActivity).apply {
+                    text = dl.headingText(h); textSize = if (part) 19f else 17f; setTextColor(fg)
+                    typeface = if (part) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(TextView(this@MainActivity).apply { text = "${h.page + 1}"; textSize = 17f; setTextColor(fg); setPadding((12 * d).toInt(), 0, 0, 0) })
+                setOnClickListener { go(h.page) }
+            }
+            if (here) currentRow = row
+            list.addView(row)
+        }
+        val scroll = ScrollView(this).apply { addView(list); isVerticalScrollBarEnabled = true }
+        box.addView(View(this).apply { setBackgroundColor(Color.BLACK) }, LinearLayout.LayoutParams(-1, (1 * d).toInt().coerceAtLeast(1)))
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        box.addView(View(this).apply { setBackgroundColor(Color.BLACK) }, LinearLayout.LayoutParams(-1, (1 * d).toInt().coerceAtLeast(1)))
+        box.addView(LinearLayout(this).apply { setPadding(0, pad / 2, 0, 0); addView(button("Close") { dlg.dismiss() }, cell(1f)) })
+        currentRow?.let { r -> scroll.post { scroll.scrollTo(0, (r.top - scroll.height / 3).coerceAtLeast(0)) } }
+        dlg.setContentView(box)
+        dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dlg.window?.setLayout((surface.width * 0.8f).toInt(), (surface.height * 0.9f).toInt())
+        dlg.setOnDismissListener { updateLabels(); requestRedraw("contents closed", gc = true) }
         dlg.show()
     }
 

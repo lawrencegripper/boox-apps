@@ -12,7 +12,6 @@ import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.Base64
-import android.text.style.StyleSpan
 import android.text.style.MetricAffectingSpan
 
 enum class Kind { H1, H2, PARA, BULLET, CODE, TABLE, IMAGE, CHART }
@@ -46,19 +45,19 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
 
     private val bodySp = ReaderPrefs.body
     private val lineMult = ReaderPrefs.lineMult
-    private val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = bodySp * density; typeface = Typeface.DEFAULT }
-    private val h1 = TextPaint(body).apply { textSize = bodySp * 1.6f * density; typeface = Typeface.DEFAULT_BOLD }
-    private val h2 = TextPaint(body).apply { textSize = bodySp * 1.3f * density; typeface = Typeface.DEFAULT_BOLD }
-    private val code = TextPaint(body).apply { textSize = 9.5f * density; typeface = Typeface.MONOSPACE }
-    private val minCode = 8.5f * density
+    private val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = bodySp * density; typeface = ReaderPrefs.face }
+    private val h1 = TextPaint(body).apply { textSize = bodySp * 1.6f * density; typeface = ReaderPrefs.boldFace }
+    private val h2 = TextPaint(body).apply { textSize = bodySp * 1.3f * density; typeface = ReaderPrefs.boldFace }
+    private val code = TextPaint(body).apply { textSize = 11.5f * density; typeface = Typeface.MONOSPACE }
+    private val minCode = 10.5f * density
     private val rule = Paint().apply { color = Color.LTGRAY; strokeWidth = 2f }
     private val grid = Paint().apply { color = Color.GRAY; strokeWidth = 2f }
     private val cell = TextPaint(body).apply { textSize = bodySp * 0.86f * density }
-    private val cellHead = TextPaint(cell).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val cellHead = TextPaint(cell).apply { typeface = ReaderPrefs.boldFace }
     private val pad = 6 * density
-    private val footer = TextPaint(body).apply { textSize = 11 * density; color = Color.DKGRAY }
+    private val footer = TextPaint(body).apply { textSize = 13 * density }
     private val bar = Paint().apply { color = RED }
-    private val tagPaint = TextPaint(body).apply { textSize = 11 * density; typeface = Typeface.DEFAULT_BOLD }
+    private val tagPaint = TextPaint(body).apply { textSize = 13 * density; typeface = ReaderPrefs.boldFace }
 
     val blocks: List<Block>
     val pageCount: Int
@@ -96,6 +95,8 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(0f, if (k == Kind.CODE) 1.0f else lineMult)
             .setIncludePad(false)
+            .setBreakStrategy(if (k == Kind.CODE) Layout.BREAK_STRATEGY_SIMPLE else Layout.BREAK_STRATEGY_HIGH_QUALITY)
+            .setHyphenationFrequency(if (k == Kind.CODE) Layout.HYPHENATION_FREQUENCY_NONE else Layout.HYPHENATION_FREQUENCY_NORMAL)
             .build()
     }
 
@@ -154,7 +155,8 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
             (0 until n).map { c ->
                 val txt = inline(r.getOrNull(c) ?: "")
                 StaticLayout.Builder.obtain(txt, 0, txt.length, if (ri == 0) cellHead else cell, (widths[c] - 2 * pad).toInt().coerceAtLeast(10))
-                    .setLineSpacing(0f, 1.1f).setIncludePad(false).build()
+                    .setLineSpacing(0f, 1.1f).setIncludePad(false)
+                    .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NORMAL).build()
             }
         }
         val rowH = laid.map { r -> r.maxOf { it.height } + 2 * pad }
@@ -185,7 +187,7 @@ class DocLayout(md: String, val width: Int, val height: Int, density: Float, pre
             out.append(s, last, m.range.first)
             val start = out.length
             if (m.groupValues[1].isNotEmpty()) {
-                out.append(m.groupValues[1]); out.setSpan(StyleSpan(Typeface.BOLD), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                out.append(m.groupValues[1]); out.setSpan(BoldSpan(ReaderPrefs.boldFace), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             } else {
                 out.append(m.groupValues[2]); out.setSpan(MonoSpan(), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }

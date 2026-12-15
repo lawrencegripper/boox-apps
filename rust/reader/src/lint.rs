@@ -162,6 +162,13 @@ fn check_chart(src: &str, start: usize, out: &mut Vec<Finding>) {
                     if it.get("label").and_then(|x| x.as_str()).is_none() || it.get("value").is_none() {
                         out.push(error(start, format!("stats item {} needs label and value", k + 1), "give every tile a label and a pre-formatted value"));
                     }
+                    let len = |key: &str| it.get(key).and_then(|x| x.as_str()).map_or(0, |s| s.chars().count());
+                    if len("label") > 24 {
+                        out.push(warn(start, format!("stats item {} label is {} chars; tiles fit about 24 on two lines", k + 1, len("label")), "shorten the label; put detail in the text below"));
+                    }
+                    if len("unit") > 6 {
+                        out.push(warn(start, format!("stats item {} unit is {} chars; it drops below the number", k + 1, len("unit")), "keep units short (/s, ms, VMs); move qualifiers like est. or ranges into delta or the text"));
+                    }
                 }
                 if items.len() > 8 {
                     out.push(warn(start, format!("{} stat tiles; more than 8 crowd the page", items.len()), "keep the headline numbers, move the rest to a table"));

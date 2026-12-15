@@ -33,7 +33,7 @@ A fenced block with the info string `chart` and a JSON body:
 {"type": "stats", "items": [{"label": "DB reads", "value": "4,713", "unit": "/s", "delta": "+2.5%", "good": false, "spark": [4580, 4655, 4713]}]}
 ```
 
-- `stats`: `items` with `label`, `value` (string, pre-formatted), optional `unit`, `delta`, `good` (true green, false red, absent grey), `spark` (numbers).
+- `stats`: `items` with `label`, `value` (string, pre-formatted), optional `unit`, `delta`, `good` (true green, false red, absent grey), `spark` (numbers). Labels up to about 24 characters (two lines), units up to 6 (`/s`, `ms`, `VMs`); a qualifier like "est." or a range goes in `delta` or the text, not `unit`.
 - `bar`: `title`, `unit`, `labels`, `series: [{name, values}]`. Horizontal bars with the value at the end.
 - `line`: `title`, `unit`, `x` (labels), `series: [{name, values}]`. The y axis starts at 0 or the minimum, whichever is lower.
 - Bad JSON shows a one-line error in place of the chart, so check the block parses.

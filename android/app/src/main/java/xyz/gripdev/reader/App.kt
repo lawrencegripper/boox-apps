@@ -14,6 +14,7 @@ class App : Application() {
         super.onCreate()
         Trace.init(this)
         ReaderPrefs.init(this)
+        Fonts.init(this)
         Hub.start(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(a: Activity) { Hub.foreground = a }

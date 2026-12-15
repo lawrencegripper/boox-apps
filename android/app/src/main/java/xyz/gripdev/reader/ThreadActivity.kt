@@ -38,17 +38,17 @@ class ThreadActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(p, p, p, p) }
         root.addView(TextView(this).apply {
             text = "On: “${thread.quote.substringBefore(" / ").take(300)}”"
-            setTextColor(Color.DKGRAY); textSize = 15f; setTypeface(Typeface.DEFAULT, Typeface.ITALIC)
+            setTextColor(Color.BLACK); textSize = 17f; setTypeface(Typeface.DEFAULT, Typeface.ITALIC)
         })
         scroll = ScrollView(this)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        status = TextView(this).apply { setTextColor(Color.BLACK); textSize = 14f; setPadding(0, p / 2, 0, p / 2) }
+        status = TextView(this).apply { setTextColor(Color.BLACK); textSize = 16f; setPadding(0, p / 2, 0, p / 2) }
         root.addView(status)
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         fun btn(label: String, weight: Float, onClick: () -> Unit) = Button(this).apply {
-            text = label; isAllCaps = false; textSize = 16f; setTextColor(Color.BLACK)
+            text = label; isAllCaps = false; textSize = 18f; setTextColor(Color.BLACK)
             background = GradientDrawable().apply { setColor(Color.WHITE); setStroke((1.5f * d).toInt(), Color.BLACK); cornerRadius = 6 * d }
             stateListAnimator = null
             setOnClickListener { onClick() }
@@ -106,13 +106,13 @@ class ThreadActivity : Activity() {
             }
             box.addView(TextView(this).apply {
                 text = if (mine) "You" + when (m.kind) { "voice" -> "  ·  voice ${fmt(m.durMs)}  ▶ tap to play"; "ink" -> "  ·  handwriting"; else -> "" } else "Claude"
-                typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.BLACK); textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.BLACK); textSize = 16f
             })
             if (m.kind == "ink" && m.file != null && File(m.file).exists()) {
                 box.addView(ImageView(this).apply { setImageBitmap(images.getOrPut(m.file) { BitmapFactory.decodeFile(m.file) }); adjustViewBounds = true })
             }
             if (m.text != null || m.kind == "voice") box.addView(TextView(this).apply {
-                text = m.text ?: "transcribing..."; setTextColor(Color.BLACK); textSize = 18f; setLineSpacing(0f, 1.15f)
+                text = m.text ?: "transcribing..."; setTextColor(Color.BLACK); textSize = 20f; setLineSpacing(0f, 1.15f); typeface = ReaderPrefs.face
             })
             if (m.kind == "voice" && m.file != null) box.setOnClickListener { recorder.play(File(m.file)) { status.text = "" } }
             val lp = LinearLayout.LayoutParams(-1, -2).apply {

@@ -127,3 +127,5 @@ MIT, see [LICENSE](LICENSE).
 ## Notice
 
 The Onyx pen and device SDKs (`com.onyx.android.sdk:*`) are closed-source binaries fetched at build time from Onyx's Maven repository. They are not part of this repository and are not covered by its licence. Built APKs contain them, so this project does not publish APKs; build your own.
+
+The Literata and Atkinson Hyperlegible Next fonts in `android/app/src/main/assets/fonts/` are under the SIL Open Font License 1.1; their licence files sit next to them.

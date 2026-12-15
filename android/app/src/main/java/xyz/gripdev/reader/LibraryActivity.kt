@@ -54,7 +54,7 @@ class LibraryActivity : Activity() {
     }
 
     private fun text(s: String, size: Float, bold: Boolean = false, color: Int = Color.BLACK) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(color)
+        text = s; textSize = size + 2; setTextColor(color)
         typeface = if (bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
     }
 

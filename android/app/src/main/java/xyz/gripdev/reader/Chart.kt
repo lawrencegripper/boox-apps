@@ -6,7 +6,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Typeface
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import org.json.JSONArray
@@ -35,9 +35,9 @@ object Palette {
 /** ```chart block: JSON with type stats | bar | line. Drawn natively so it stays sharp on the 300 dpi layer. */
 class Chart(json: String, private val width: Int, body: Float) {
     private val spec: JSONObject? = runCatching { JSONObject(json) }.getOrNull()
-    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INK; textSize = body }
-    private val small = TextPaint(text).apply { textSize = body * 0.8f; color = Palette.MUTED }
-    private val bold = TextPaint(text).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INK; textSize = body; typeface = ReaderPrefs.sans }
+    private val small = TextPaint(text).apply { textSize = body * 0.8f }
+    private val bold = TextPaint(text).apply { typeface = ReaderPrefs.sansBold }
     private val big = TextPaint(bold).apply { textSize = body * 2.0f }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.GRID; strokeWidth = 2f }
     private val gap = body * 0.6f
@@ -103,38 +103,48 @@ class Chart(json: String, private val width: Int, body: Float) {
         val rows = ceil(n / perRow.toDouble()).toInt()
         val tileW = (width - gap * (perRow - 1)) / perRow
         val pad = gap
-        val hasSpark = (0 until items.length()).any { items.getJSONObject(it).has("spark") }
-        val tileH = pad * 2 + small.textSize * 1.4f + big.textSize * 1.15f + small.textSize * 1.5f + (if (hasSpark) big.textSize * 0.9f else 0f)
+        val inner = tileW - 2 * pad
+        val tiles = (0 until items.length()).map { Tile(items.getJSONObject(it), inner) }
+        val hasSpark = tiles.any { it.spark.size > 1 }
+        val tileH = pad * 2 + (tiles.maxOfOrNull { it.headH } ?: 0f) + small.textSize * 1.5f + (if (hasSpark) big.textSize * 0.9f else 0f)
         return rows * tileH + (rows - 1) * gap to { c ->
-            for (i in 0 until items.length()) {
-                val it = items.getJSONObject(i)
+            tiles.forEachIndexed { i, t ->
                 val x = (i % perRow) * (tileW + gap)
                 val y = (i / perRow) * (tileH + gap)
                 c.drawRoundRect(RectF(x, y, x + tileW, y + tileH), pad, pad, gridPaint.apply { style = Paint.Style.STROKE; strokeWidth = 3f })
-                val inner = (tileW - 2 * pad).toFloat()
-                var ty = y + pad + small.textSize
-                c.drawText(TextUtils.ellipsize(it.optString("label"), small, inner, TextUtils.TruncateAt.END).toString(), x + pad, ty, small)
-                ty += big.textSize * 1.15f
-                val value = it.optString("value")
-                c.drawText(value, x + pad, ty, big)
-                val unit = it.optString("unit")
-                if (unit.isNotEmpty()) c.drawText(unit, x + pad + big.measureText(value) + small.textSize * 0.3f, ty, small)
-                val delta = it.optString("delta")
-                if (delta.isNotEmpty()) {
-                    val good = if (it.has("good")) it.getBoolean("good") else null
-                    val arrow = if (delta.trimStart().startsWith("-")) "▼ " else "▲ "
-                    val dp = TextPaint(bold).apply { textSize = small.textSize; color = when (good) { true -> Palette.GOOD; false -> Palette.BAD; null -> Palette.MUTED } }
-                    c.drawText(arrow + delta, x + pad, ty + small.textSize * 1.5f, dp)
+                c.save(); c.translate(x + pad, y + pad); t.label.draw(c); c.restore()
+                var ty = y + pad + t.label.height + big.textSize * 1.0f
+                c.drawText(t.value, x + pad, ty, t.valuePaint)
+                if (t.unit.isNotEmpty()) {
+                    if (t.unitInline) c.drawText(t.unit, x + pad + t.valuePaint.measureText(t.value) + small.textSize * 0.3f, ty, small)
+                    else { ty += small.textSize * 1.3f; c.drawText(t.unit, x + pad, ty, small) }
                 }
-                it.optJSONArray("spark")?.let { s ->
-                    val v = (0 until s.length()).map { k -> s.getDouble(k) }
-                    if (v.size > 1) {
-                        val top = ty + small.textSize * 1.9f
-                        spark(c, v, RectF(x + pad, top, x + tileW - pad, top + big.textSize * 0.7f))
-                    }
+                if (t.delta.isNotEmpty()) {
+                    val arrow = if (t.delta.trimStart().startsWith("-")) "▼ " else "▲ "
+                    val dp = TextPaint(bold).apply { textSize = small.textSize; color = when (t.good) { true -> Palette.GOOD; false -> Palette.BAD; null -> Palette.MUTED } }
+                    c.drawText(TextUtils.ellipsize(arrow + t.delta, dp, inner, TextUtils.TruncateAt.END).toString(), x + pad, ty + small.textSize * 1.5f, dp)
+                }
+                if (t.spark.size > 1) {
+                    val top = ty + small.textSize * 1.9f
+                    spark(c, t.spark, RectF(x + pad, top, x + tileW - pad, top + big.textSize * 0.7f))
                 }
             }
         }
+    }
+
+    private inner class Tile(o: JSONObject, inner: Float) {
+        val label: StaticLayout = o.optString("label").let {
+            StaticLayout.Builder.obtain(it, 0, it.length, small, inner.toInt().coerceAtLeast(1))
+                .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build()
+        }
+        val value = o.optString("value")
+        val valuePaint = TextPaint(big).apply { val w = measureText(value); if (w > inner) textSize *= inner / w }
+        val unit = o.optString("unit")
+        val unitInline = valuePaint.measureText(value) + small.textSize * 0.3f + small.measureText(unit) <= inner
+        val delta = o.optString("delta")
+        val good: Boolean? = if (o.has("good")) o.optBoolean("good") else null
+        val spark = o.optJSONArray("spark")?.let { s -> (0 until s.length()).map { s.getDouble(it) } }.orEmpty()
+        val headH = label.height + big.textSize * 1.15f + (if (unit.isNotEmpty() && !unitInline) small.textSize * 1.3f else 0f)
     }
 
     private fun spark(c: Canvas, v: List<Double>, r: RectF) {

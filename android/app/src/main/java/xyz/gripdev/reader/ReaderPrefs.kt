@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 
 object ReaderPrefs {
     private lateinit var p: SharedPreferences
-    val sizes = floatArrayOf(12f, 14f, 16f, 18f)
+    val sizes = floatArrayOf(14f, 16f, 18f, 20f)
 
     fun init(ctx: Context) { p = ctx.getSharedPreferences("reader", Context.MODE_PRIVATE) }
 
@@ -19,9 +19,25 @@ object ReaderPrefs {
         get() = p.getBoolean("notes", true)
         set(v) = p.edit().putBoolean("notes", v).apply()
 
+    var font: Family
+        get() = Family.entries.getOrElse(p.getInt("font", 0)) { Family.ROBOTO }
+        set(v) = p.edit().putInt("font", v.ordinal).apply()
+    var weightIdx: Int
+        get() = p.getInt("weight", 0).coerceIn(0, weights.size - 1)
+        set(v) = p.edit().putInt("weight", v).apply()
+    var darker: Boolean
+        get() = p.getBoolean("darker", false)
+        set(v) = p.edit().putBoolean("darker", v).apply()
+
+    val weights = intArrayOf(400, 500, 600)
+    val face get() = Fonts.get(font, weights[weightIdx])
+    val boldFace get() = Fonts.get(font, weights[weightIdx] + 300)
+    val sans get() = Fonts.get(Family.ROBOTO, weights[weightIdx])
+    val sansBold get() = Fonts.get(Family.ROBOTO, weights[weightIdx] + 300)
+
     val body get() = sizes[sizeIdx]
     val lineMult get() = if (relaxed) 1.45f else 1.15f
 
     /** Changes whenever text would reflow, so ink drawn on the old layout is dropped. */
-    fun layoutKey() = "s$sizeIdx" + (if (relaxed) "r" else "n") + (if (notes) "m" else "f")
+    fun layoutKey() = "s${body.toInt()}" + (if (relaxed) "r" else "n") + (if (notes) "m" else "f") + "${font.name}${weightIdx}h"
 }

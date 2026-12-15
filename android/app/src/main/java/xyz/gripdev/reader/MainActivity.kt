@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
@@ -92,7 +93,7 @@ class MainActivity : Activity() {
     }
     private val cardBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 2.5f }
     private val cardFill = Paint().apply { color = Color.WHITE }
-    private val cardText by lazy { TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 11.5f * d; typeface = Typeface.DEFAULT } }
+    private val cardText by lazy { TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 13.5f * d; typeface = Typeface.DEFAULT } }
     private val cardHead by lazy { TextPaint(cardText).apply { typeface = Typeface.DEFAULT_BOLD } }
     private lateinit var notesBtn: Button
     private val cardRects = mutableListOf<Pair<RectF, String>>()
@@ -166,19 +167,19 @@ class MainActivity : Activity() {
 
     private fun buildUi() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
-        surface = SurfaceView(this)
+        surface = SurfaceView(this).apply { holder.setFormat(PixelFormat.RGBA_8888) }
         root.addView(surface, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         status = TextView(this).apply {
-            setTextColor(Color.BLACK); textSize = 13f; setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt()); maxLines = 2
+            setTextColor(Color.BLACK); textSize = 15f; setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt()); maxLines = 2
             setOnClickListener { showFailed(this@MainActivity) }
         }
         root.addView(View(this).apply { setBackgroundColor(Color.BLACK) }, LinearLayout.LayoutParams(-1, (1 * d).toInt().coerceAtLeast(1)))
         root.addView(status)
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding((6 * d).toInt(), 0, (6 * d).toInt(), (6 * d).toInt()) }
         fun btn(label: String, weight: Float = 1f, onClick: () -> Unit) = Button(this).apply {
-            text = label; isAllCaps = false; textSize = 14f; setTextColor(Color.BLACK)
+            text = label; isAllCaps = false; textSize = 16f; setTextColor(Color.BLACK)
             background = GradientDrawable().apply { setColor(Color.WHITE); setStroke((1.5f * d).toInt(), Color.BLACK); cornerRadius = 6 * d }
-            stateListAnimator = null
+            stateListAnimator = null; maxLines = 1; minWidth = 0; minimumWidth = 0; setPadding(0, 0, 0, 0)
             setOnClickListener { onClick() }
             bar.addView(this, LinearLayout.LayoutParams(0, (48 * d).toInt(), weight).apply { setMargins((3 * d).toInt(), 0, (3 * d).toInt(), 0) })
         }
@@ -231,13 +232,14 @@ class MainActivity : Activity() {
         }
         lateinit var build: () -> Unit
         fun heading(t: String) = TextView(this).apply {
-            text = t; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.BLACK); setPadding(0, pad / 2, 0, pad / 3)
+            text = t; textSize = 20f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.BLACK); setPadding(0, pad / 2, 0, pad / 3)
         }
-        fun row(vararg opts: Triple<String, Boolean, () -> Unit>, sizes: List<Float>? = null) = LinearLayout(this).apply {
+        fun row(vararg opts: Triple<String, Boolean, () -> Unit>, sizes: List<Float>? = null, faces: List<Typeface>? = null) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             opts.forEachIndexed { i, (label, selected, onClick) ->
                 addView(Button(this@MainActivity).apply {
-                    text = label; isAllCaps = false; textSize = sizes?.get(i) ?: 18f; stateListAnimator = null
+                    text = label; isAllCaps = false; textSize = sizes?.get(i) ?: 20f; stateListAnimator = null
+                    faces?.let { typeface = it[i] }
                     setTextColor(if (selected) Color.WHITE else Color.BLACK)
                     background = GradientDrawable().apply { setColor(if (selected) Color.BLACK else Color.WHITE); setStroke((1.5f * d).toInt(), Color.BLACK); cornerRadius = 6 * d }
                     setOnClickListener { onClick(); build() }
@@ -250,6 +252,19 @@ class MainActivity : Activity() {
             box.addView(row(*ReaderPrefs.sizes.indices.map { i ->
                 Triple("A", i == ReaderPrefs.sizeIdx, { if (i != ReaderPrefs.sizeIdx) relayoutFor { ReaderPrefs.sizeIdx = i } })
             }.toTypedArray(), sizes = ReaderPrefs.sizes.map { it + 4f }))
+            box.addView(heading("Font"))
+            box.addView(row(*Family.entries.map { f ->
+                Triple(f.label, f == ReaderPrefs.font, { if (f != ReaderPrefs.font) relayoutFor { ReaderPrefs.font = f } })
+            }.toTypedArray(), faces = Family.entries.map { Fonts.get(it, ReaderPrefs.weights[ReaderPrefs.weightIdx]) }))
+            box.addView(heading("Weight"))
+            box.addView(row(*listOf("Regular", "Medium", "Heavy").mapIndexed { i, l ->
+                Triple(l, i == ReaderPrefs.weightIdx, { if (i != ReaderPrefs.weightIdx) relayoutFor { ReaderPrefs.weightIdx = i } })
+            }.toTypedArray(), faces = ReaderPrefs.weights.map { Fonts.get(ReaderPrefs.font, it) }))
+            box.addView(heading("Letter edges"))
+            box.addView(row(
+                Triple("Normal", !ReaderPrefs.darker, { ReaderPrefs.darker = false }),
+                Triple("Darker", ReaderPrefs.darker, { ReaderPrefs.darker = true }),
+            ))
             box.addView(heading("Line spacing"))
             box.addView(row(
                 Triple("Normal", !ReaderPrefs.relaxed, { if (ReaderPrefs.relaxed) relayoutFor { ReaderPrefs.relaxed = false } }),
@@ -262,7 +277,7 @@ class MainActivity : Activity() {
             ))
             if (layoutChanged) box.addView(TextView(this).apply {
                 text = "Ink on this document was cleared because the text reflowed. Your sent comments are kept."
-                textSize = 14f; setTextColor(Color.BLACK); setPadding(0, pad / 2, 0, 0)
+                textSize = 16f; setTextColor(Color.BLACK); setPadding(0, pad / 2, 0, 0)
             })
             box.addView(row(Triple("Done", false, { dlg.dismiss() })).apply { setPadding(0, pad, 0, 0) })
         }
@@ -580,7 +595,7 @@ class MainActivity : Activity() {
         base?.let { c.drawBitmap(it, 0f, 0f, null) }
         if (on) {
             c.drawRect(r, Paint().apply { color = Color.BLACK })
-            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 22 * d; typeface = Typeface.DEFAULT_BOLD }
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 24 * d; typeface = Typeface.DEFAULT_BOLD }
             val label = "●  RECORDING  ·  release to save"
             c.drawText(label, r.centerX() - tp.measureText(label) / 2, r.centerY() + 8 * d, tp)
         }
@@ -592,8 +607,10 @@ class MainActivity : Activity() {
 
     private fun render(c: Canvas, p: Int, cards: Boolean = true) {
         doc?.draw(c, p)
+        if (c === baseCanvas) { cardText.typeface = ReaderPrefs.face; cardHead.typeface = ReaderPrefs.boldFace }
         for (it in items) if (it.page == p && it is InkStroke) drawStroke(c, it)
         if (cards && ReaderPrefs.notes) drawCards(c, p) else if (cards) cardRects.clear()
+        if (c === baseCanvas && ReaderPrefs.darker) Trace.span("darken") { base?.let { Edges.darken(it) } }
     }
 
     private fun drawCards(c: Canvas, p: Int) {
@@ -616,6 +633,7 @@ class MainActivity : Activity() {
             val body = Hub.summary(t)
             val hl = StaticLayout.Builder.obtain(head, 0, head.length, cardHead, (w - 2 * pad).toInt()).build()
             val bl = StaticLayout.Builder.obtain(body, 0, body.length, cardText, (w - 2 * pad).toInt())
+                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NORMAL)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setMaxLines(9).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
             val h = hl.height + bl.height + 3 * pad
             val top = maxOf(y, lastBottom + 6 * d)
